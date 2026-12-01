@@ -2382,9 +2382,9 @@ const ProductMasterTable = ({
           brandId: primaryGroupDraft.brandId || row.brandId || '',
           brandName: primaryGroupDraft.brandName || row.brandName || '',
           name: primaryGroupDraft.name || row.name || '',
-          // 店内(インストア)コード(先頭2のEAN-13)の商品は、明示OFFでなくても自動でラベルON。
-          labelEnabled: Boolean(primaryGroupDraft.labelEnabled)
-            || isInstoreBarcode(row.barcode || primaryGroupDraft.barcode),
+          // ラベルは画面のボタンどおり。店内(インストア)コード(先頭2のEAN-13)は入力・発行時に
+          // ボタンが自動でONになるだけで、ユーザーがOFFにしたら保存・入庫でも印刷しない。
+          labelEnabled: Boolean(primaryGroupDraft.labelEnabled),
           salesAreaId: primaryGroupDraft.salesAreaId || row.salesAreaId || '',
           categoryGroupId: primaryGroupDraft.categoryGroupId || row.categoryGroupId || '',
           categoryId: primaryGroupDraft.categoryId || row.categoryId || '',
