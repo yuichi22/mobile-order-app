@@ -101,3 +101,19 @@ export const buildBarcodeSearchQuery = (barcodes = []) => barcodes
 // 送信で Shopify に「在庫アイテムが見つからない」と断られたか(ひも付け先が消えた)。
 export const isInventoryItemNotFoundError = (error) => /could not be found|does not exist|not found/i
   .test(text(error?.message));
+
+// 夜間点検でレジと Shopify の数がずれていたとき、どちらに合わせるか(2026-12-01 石原さん決定:
+// 「最後に在庫が動いた側が正」)。通知の取りこぼしがどちら向きでも、後から起きた変化を残す。
+// - newlyLinked: いまバーコードでひも付けた商品は、レジの数を正にする(Shopify で在庫0のまま作った商品で
+//   レジの在庫を消さないため)
+// - posAtMs: レジで最後に在庫が動いた時刻(販売・入庫・調整など)。shopifyAtMs: Shopify の在庫が最後に動いた時刻
+// - 時刻が分からないときは、分かる側を正とし、どちらも分からなければ従来どおり Shopify に合わせる
+// 戻り値: 'match'(ずれなし) / 'pos'(レジの数を Shopify へ送る) / 'shopify'(レジを Shopify の数にする)
+export const decideReconcileSide = ({ pos, shopify, posAtMs = 0, shopifyAtMs = 0, newlyLinked = false }) => {
+  if (Number(pos) === Number(shopify)) return 'match';
+  if (newlyLinked) return 'pos';
+  const posAt = Number(posAtMs) || 0;
+  const shopifyAt = Number(shopifyAtMs) || 0;
+  if (!posAt && !shopifyAt) return 'shopify';
+  return shopifyAt > posAt ? 'shopify' : 'pos';
+};

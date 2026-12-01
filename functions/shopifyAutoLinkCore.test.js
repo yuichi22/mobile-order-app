@@ -113,3 +113,16 @@ test('検索クエリと「見つからない」の判定', () => {
   assert.equal(isInventoryItemNotFoundError({ message: 'The specified inventory item could not be found.' }), true);
   assert.equal(isInventoryItemNotFoundError({ message: 'Quantity must be positive' }), false);
 });
+
+test('ずれたときは最後に動いた側に合わせる', () => {
+  const { decideReconcileSide } = autoLinkCore;
+  assert.equal(decideReconcileSide({ pos: 3, shopify: 3, posAtMs: 1, shopifyAtMs: 2 }), 'match');
+  assert.equal(decideReconcileSide({ pos: 3, shopify: 2, posAtMs: 100, shopifyAtMs: 200 }), 'shopify');
+  assert.equal(decideReconcileSide({ pos: 3, shopify: 2, posAtMs: 300, shopifyAtMs: 200 }), 'pos');
+  // いまひも付けた商品はレジが正(Shopify で在庫0のまま作った商品)
+  assert.equal(decideReconcileSide({ pos: 4, shopify: 0, posAtMs: 100, shopifyAtMs: 200, newlyLinked: true }), 'pos');
+  // 時刻が片方しか分からないときは分かる側、両方分からなければ Shopify
+  assert.equal(decideReconcileSide({ pos: 4, shopify: 0, posAtMs: 0, shopifyAtMs: 200 }), 'shopify');
+  assert.equal(decideReconcileSide({ pos: 4, shopify: 0, posAtMs: 100, shopifyAtMs: 0 }), 'pos');
+  assert.equal(decideReconcileSide({ pos: 4, shopify: 0 }), 'shopify');
+});
