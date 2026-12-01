@@ -27,7 +27,7 @@ import {
   setupError,
   toLocationGid
 } from './shopifyInventoryWebhookCore.js';
-import { indexShopifyVariantsByBarcode, planBarcodeAutoLinks, pickShopifyVariantForBarcode, buildBarcodeSearchQuery, isInventoryItemNotFoundError } from './shopifyAutoLinkCore.js';
+import { indexShopifyVariantsByBarcode, planBarcodeAutoLinks, pickShopifyVariantForBarcode, buildBarcodeSearchQuery, isInventoryItemNotFoundError, decideReconcileSide } from './shopifyAutoLinkCore.js';
 
 
 initializeApp();
@@ -5280,10 +5280,6 @@ const mirrorShopifyOnHandToPos = async ({ storeRef, getAccess, itemGid, configur
   if (productDoc.data()?.shopifyInventorySyncDisabled === true) {
     return 'product inventory sync disabled';
   }
-  // 自動ひも付けで数が未確認の商品は、Shopify の数でレジを上書きしない(差分一覧で人が決める)。
-  if (productDoc.data()?.shopifyLinkNeedsReview === true) {
-    return 'product link needs review';
-  }
 
   const access = await getAccess();
   // on_hand を問い合わせ(対象ロケーション合計)。設定が無ければイベントのロケーションを使用。
@@ -5512,6 +5508,7 @@ const callShopifyGraphqlWithRetry = async (args, maxRetries = 6) => {
 // 同じ走査でバーコードも集め、未ひも付け商品の自動ひも付け(planBarcodeAutoLinks)に使う。
 const buildShopifyOnHandMap = async ({ shopDomain, accessToken, locationNumericSet }) => {
   const onHandByItemGid = new Map();
+  const updatedAtMsByItemGid = new Map(); // 在庫アイテム → Shopify の在庫が最後に動いた時刻(対象ロケーション)
   const variants = [];
   const query = `query($cursor: String) {
     productVariants(first: 50, after: $cursor) {
@@ -5525,6 +5522,7 @@ const buildShopifyOnHandMap = async ({ shopDomain, accessToken, locationNumericS
           inventoryLevels(first: 10) {
             nodes {
               location { id }
+              updatedAt
               quantities(names: ["on_hand"]) { name quantity }
             }
           }
@@ -5544,13 +5542,17 @@ const buildShopifyOnHandMap = async ({ shopDomain, accessToken, locationNumericS
       if (!itemGid) continue;
       const levels = node?.inventoryItem?.inventoryLevels?.nodes || [];
       let total = 0;
+      let latestMs = 0;
       for (const level of levels) {
         const locNum = String(level?.location?.id || '').trim().split('/').pop();
         if (locationNumericSet.size && (!locNum || !locationNumericSet.has(locNum))) continue;
         const onHand = (level?.quantities || []).find((q) => q.name === 'on_hand');
         total += onHand ? Number(onHand.quantity || 0) : 0;
+        const levelMs = Date.parse(level?.updatedAt || '') || 0;
+        if (levelMs > latestMs) latestMs = levelMs;
       }
       onHandByItemGid.set(itemGid, total);
+      if (latestMs) updatedAtMsByItemGid.set(itemGid, latestMs);
       variants.push({
         barcode: node?.barcode || '',
         productId: node?.product?.id || '',
@@ -5565,7 +5567,7 @@ const buildShopifyOnHandMap = async ({ shopDomain, accessToken, locationNumericS
   } while (cursor && pages < 1000);
 
   // complete: 最後のページまで読めた(=ここに無い在庫アイテムは Shopify に無いと言える)。
-  return { onHandByItemGid, variants, complete: !cursor };
+  return { onHandByItemGid, updatedAtMsByItemGid, variants, complete: !cursor };
 };
 
 // onHandMapCache: 同じ Shopify ストア・ロケーションを見る店舗(HAUS の store_ar2y9 と store_0a558)で
@@ -5589,7 +5591,8 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
   // 未ひも付けの商品もバーコードで自動ひも付けするので、全商品を読む(必要な項目だけ)。
   const productsSnap = await storeRef.collection('products').select(
     'name', 'sku', 'productCode', 'barcode', 'inventoryQuantity', 'quantity',
-    'shopifyInventoryItemId', 'shopifyInventorySyncDisabled', 'shopifyLinkNeedsReview'
+    'shopifyInventoryItemId', 'shopifyInventorySyncDisabled', 'shopifyLinkNeedsReview',
+    'lastPosSoldAt', 'updatedAt'
   ).get();
 
   const mapKey = `${shopDomain}|${[...locationNumericSet].sort().join(',')}`;
@@ -5598,11 +5601,11 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
     onHandPromise = buildShopifyOnHandMap({ shopDomain, accessToken, locationNumericSet });
     onHandMapCache?.set(mapKey, onHandPromise);
   }
-  const { onHandByItemGid, variants: shopifyVariants, complete: shopifyScanComplete } = await onHandPromise;
+  const { onHandByItemGid, updatedAtMsByItemGid = new Map(), variants: shopifyVariants, complete: shopifyScanComplete } = await onHandPromise;
 
   // POS で新商品として登録し Shopify に手で variant を足した商品は、ひも付けが無く在庫が同期されない。
-  // バーコードが1対1で一致するものをここでひも付ける。数が違うものは shopifyLinkNeedsReview を立て、
-  // 人が差分一覧で決めるまで自動補正・在庫の送受信をしない(2026-11-24 石原さん決定)。
+  // バーコードが1対1で一致するものをここでひも付ける。数が違うものはレジの数を正として Shopify へ送る
+  // (2026-12-01 石原さん決定: ボタン・要確認なし。11-24 の「要確認で止める」は廃止)。
   const productRows = productsSnap.docs.map((docSnap) => ({ id: docSnap.id, ref: docSnap.ref, ...(docSnap.data() || {}) }));
   const { byBarcode } = indexShopifyVariantsByBarcode(shopifyVariants);
   // ひも付け先が Shopify から消えた商品(削除・作り直し)も、同じバーコードの商品へ付け直す。
@@ -5618,9 +5621,6 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
     const batch = db.batch();
     for (const link of autoLinks.slice(i, i + 400)) {
       const row = rowById.get(link.productId);
-      const pos = Math.max(Number(row.inventoryQuantity ?? row.quantity ?? 0), 0);
-      const shopify = onHandByItemGid.has(link.inventoryItemId) ? Number(onHandByItemGid.get(link.inventoryItemId) || 0) : null;
-      const needsReview = shopify === null || pos !== shopify;
       batch.set(row.ref, {
         shopifyProductId: link.shopifyProductId,
         shopifyVariantId: link.variantId,
@@ -5629,11 +5629,11 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
         shopifyLinkedAt: FieldValue.serverTimestamp(),
         shopifyLinkedBy: link.previousInventoryItemId ? 'reconcileBarcodeRelink' : 'reconcileBarcode',
         ...(link.previousInventoryItemId ? { shopifyPreviousInventoryItemId: link.previousInventoryItemId } : {}),
-        shopifyLinkNeedsReview: needsReview,
+        shopifyLinkNeedsReview: false,
         updatedAt: FieldValue.serverTimestamp()
       }, { merge: true });
       row.shopifyInventoryItemId = link.inventoryItemId;
-      row.shopifyLinkNeedsReview = needsReview;
+      row.shopifyLinkNeedsReview = false;
       autoLinkedProductIds.push(link.productId);
     }
     await batch.commit();
@@ -5642,11 +5642,11 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
     console.log('[runShopifyInventoryReconcile] auto-linked by barcode', { storeId, count: autoLinks.length, skipped: autoLinkSkipped });
   }
   const autoLinkedSet = new Set(autoLinkedProductIds);
-  const reviewClearedIds = []; // ひも付け後に数がそろった商品(要確認を外す)
+  const reviewClearedIds = []; // 以前の「要確認」の印が残っている商品(印を外す。今は使わない)
 
   const MISMATCH_CAP = 1000;
   const mismatches = [];
-  const corrections = []; // autoApply時に POS=Shopify on_hand へ補正する対象(uncapped)
+  const candidates = []; // ずれていた商品(どちらに合わせるかは、最後に動いた時刻を読んでから決める)
   let totalLinked = 0;
   let matched = 0;
   let mismatchedCount = 0;
@@ -5663,21 +5663,25 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
     const pos = Math.max(Number(product.inventoryQuantity ?? product.quantity ?? 0), 0);
     const hasShopify = onHandByItemGid.has(itemGid);
     const shopify = hasShopify ? Number(onHandByItemGid.get(itemGid) || 0) : null;
+    if (product.shopifyLinkNeedsReview === true) reviewClearedIds.push(docSnap.id);
 
     if (!hasShopify) {
       missingInShopify += 1;
     } else if (pos === shopify) {
       matched += 1;
-      if (product.shopifyLinkNeedsReview === true && !autoLinkedSet.has(docSnap.id)) reviewClearedIds.push(docSnap.id);
       return;
     } else {
       mismatchedCount += 1;
-      // Shopify on_hand を正として POS を合わせる(webフック取りこぼしの追いつき)。missingInShopify(幽霊リンク)は対象外。
-      // pos(補正前)も持っておき、自動補正の履歴(stockMovements)に残す。
-      // 自動ひも付けしたばかりの商品(要確認)はどちらが正しいか分からないので補正しない。
-      if (product.shopifyLinkNeedsReview !== true) {
-        corrections.push({ productId: docSnap.id, pos, shopify: Math.max(shopify, 0) });
-      }
+      // missingInShopify(幽霊リンク)は対象外。pos(補正前)も持っておき、補正の履歴(stockMovements)に残す。
+      candidates.push({
+        productId: docSnap.id,
+        pos,
+        shopify: Math.max(shopify, 0),
+        shopifyAtMs: updatedAtMsByItemGid.get(itemGid) || 0,
+        newlyLinked: autoLinkedSet.has(docSnap.id),
+        lastPosSoldAtMs: tsMillisSafe(product.lastPosSoldAt),
+        updatedAtMs: tsMillisSafe(product.updatedAt)
+      });
     }
 
     if (mismatches.length < MISMATCH_CAP) {
@@ -5691,14 +5695,12 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
         shopify: hasShopify ? shopify : null,
         diff: hasShopify ? pos - shopify : null,
         reason: hasShopify ? 'mismatch' : 'missingInShopify',
-        // バーコードで自動ひも付けし、まだ数を決めていない商品(自動補正しない)
-        needsReview: product.shopifyLinkNeedsReview === true,
         autoLinkedNow: autoLinkedSet.has(docSnap.id)
       });
     }
   });
 
-  // 数がそろった要確認の商品は、ふつうの同期に戻す。
+  // 以前の「要確認」の印は使わなくなったので外す。
   for (let i = 0; i < reviewClearedIds.length; i += 400) {
     const batch = db.batch();
     for (const id of reviewClearedIds.slice(i, i + 400)) {
@@ -5707,13 +5709,40 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
     await batch.commit();
   }
 
-  // autoApply時: Shopify on_hand を正として POS を一括補正(inbound同期の追いつき)。
+  // ずれていた商品は「最後に在庫が動いた側」に合わせる(2026-12-01 石原さん決定)。
+  // レジで最後に動いた時刻 = レジ側の入出庫履歴(販売・入庫・調整など。Shopify 由来は除く)と最終販売の新しい方。
+  // 履歴が無い商品だけ商品の更新時刻で代用する。
+  const posMovedAtMs = async (c) => {
+    const snap = await storeRef.collection('stockMovements').where('productId', '==', c.productId).get();
+    let latest = Number(c.lastPosSoldAtMs) || 0;
+    snap.docs.forEach((d) => {
+      const m = d.data() || {};
+      if (String(m.type || '').startsWith('shopify_')) return;
+      const ms = tsMillisSafe(m.createdAt);
+      if (ms > latest) latest = ms;
+    });
+    return latest || Number(c.updatedAtMs) || 0;
+  };
+  const toShopifyIds = []; // レジが正: レジの数を Shopify へ送る
+  const corrections = []; // Shopify が正: レジを Shopify の数にする
+  for (let i = 0; i < candidates.length; i += 20) {
+    const part = candidates.slice(i, i + 20);
+    const times = await Promise.all(part.map((c) => posMovedAtMs(c)));
+    part.forEach((c, idx) => {
+      const side = decideReconcileSide({ ...c, posAtMs: times[idx] });
+      if (side === 'pos') toShopifyIds.push(c.productId);
+      else if (side === 'shopify') corrections.push(c);
+    });
+  }
+
   // 補正は在庫履歴(stockMovements type=shopify_reconcile)に必ず残す。これが無いと
   // 「毎晩どの商品がShopify都合で何個変わったか」が後から追えず、毎日レポートを見る運用になってしまう。
   // 商品1件につき products/inventory/stockMovements の3書き込み → Firestoreバッチ上限(500)を割るため150件ずつ。
   let appliedCount = 0;
   let skippedChangedCount = 0;
+  let pushedToShopifyCount = 0;
   const appliedProductIds = []; // 画面で「修正済み」と出すため(レポートには残さない)
+  const pushedProductIds = []; // レジの数を Shopify へ送った商品
   if (autoApply && corrections.length) {
     for (let i = 0; i < corrections.length; i += 150) {
       const chunk = corrections.slice(i, i + 150);
@@ -5741,7 +5770,7 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
           quantity: c.shopify - Math.max(Number(c.pos || 0), 0),
           beforeQuantity: Math.max(Number(c.pos || 0), 0),
           afterQuantity: c.shopify,
-          note: 'Shopify在庫リコンサイル自動補正',
+          note: 'Shopify在庫リコンサイル自動補正(Shopify が後から動いた)',
           source,
           createdAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp()
@@ -5750,6 +5779,12 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
       await batch.commit();
       appliedCount += applicable.length;
     }
+  }
+  if (autoApply && toShopifyIds.length) {
+    // 送るのは送る時点のレジの数(runShopifyInventoryPush が読み直す)。
+    const pushResult = await runShopifyInventoryPush({ storeId, productIds: toShopifyIds });
+    pushedToShopifyCount = Number(pushResult.pushed || 0);
+    pushedProductIds.push(...toShopifyIds);
   }
 
   const summary = {
@@ -5766,8 +5801,12 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
     autoLinkedCount: autoLinkedProductIds.length,
     autoLinkSkipped,
     reviewClearedCount: reviewClearedIds.length,
-    autoResolved: appliedCount > 0,
+    autoResolved: appliedCount > 0 || pushedToShopifyCount > 0,
     appliedCount,
+    // ずれのうちレジの数を Shopify へ送った件数(レジが後から動いた・いまひも付けた)
+    pushedToShopifyCount,
+    toShopifyCount: toShopifyIds.length,
+    toPosCount: corrections.length,
     // 走査中にレジ側で数が変わったため補正を見送った件数(次回の点検で拾う)
     skippedChangedCount,
     // 毎晩の確認で見た在庫通知の状態(手動の照合では null)
@@ -5789,6 +5828,7 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
           mismatched: mismatchedCount,
           missingInShopify,
           appliedCount,
+          pushedToShopifyCount,
           skippedChangedCount,
           autoLinkedCount: autoLinkedProductIds.length
         }
@@ -5805,8 +5845,10 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
     mismatched: mismatchedCount,
     missingInShopify,
     appliedCount,
+    pushedToShopifyCount,
     skippedChangedCount,
     appliedProductIds,
+    pushedProductIds,
     reportedRows: mismatches.length,
     truncated: summary.truncated,
     shopifyVariantsScanned: onHandByItemGid.size,

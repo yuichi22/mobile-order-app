@@ -4640,11 +4640,12 @@ const ShopifyNightlyReconcileStatus = ({ settings }) => {
     );
   }
   const applied = Number(lastRun.appliedCount || 0);
+  const pushed = Number(lastRun.pushedToShopifyCount || 0);
   const skipped = Number(lastRun.skippedChangedCount || 0);
   const mismatched = Number(lastRun.mismatched || 0);
   const detail = lastRun.autoApply
-    ? `自動補正 ${applied.toLocaleString()}件${skipped ? `・見送り ${skipped.toLocaleString()}件` : ''}`
-    : `不一致 ${mismatched.toLocaleString()}件（自動補正は OFF）`;
+    ? `ずれを直した ${(applied + pushed).toLocaleString()}件（レジを直した ${applied.toLocaleString()}・Shopify を直した ${pushed.toLocaleString()}）${skipped ? `・見送り ${skipped.toLocaleString()}件` : ''}`
+    : `ずれ ${mismatched.toLocaleString()}件（自動で直すのは OFF）`;
   const autoLinked = Number(lastRun.autoLinkedCount || 0);
   return (
     <div className="mt-2 text-xs font-black text-gray-700">
@@ -4681,9 +4682,7 @@ export const ShopifySettingsPanel = ({
   const [mismatchSavingId, setMismatchSavingId] = useState('');
 
   const reconcileMismatchRows = (reconcileResult?.mismatches || []).filter((row) => row.reason === 'mismatch');
-  // バーコードで自動ひも付けした商品は、まとめて合わせる対象外(1件ずつ数を決める)。
-  const reconcileReviewCount = reconcileMismatchRows.filter((row) => row.needsReview).length;
-  const reconcileApplicableCount = Math.max(Number(reconcileResult?.mismatched || 0) - reconcileReviewCount, 0);
+  const reconcileApplicableCount = Math.max(Number(reconcileResult?.mismatched || 0), 0);
   const reconcileMissingRows = (reconcileResult?.mismatches || []).filter((row) => row.reason === 'missingInShopify');
 
   const [variantDiffRunning, setVariantDiffRunning] = useState(false);
@@ -4738,40 +4737,13 @@ export const ShopifySettingsPanel = ({
     URL.revokeObjectURL(url);
   };
 
-  // 「レジが正」: レジの数はそのままで、Shopify の手持ちをレジの数に合わせる(1件ずつ)。
-  // まとめて行うと EC で正しく減った分を Shopify から戻してしまうので、1件ずつ人が判断するときだけ使う。
-  const keepPosInventory = async (row) => {
-    if (!storeId || !row?.productId || mismatchSavingId) return;
-    const ok = await appConfirm(
-      `「${row.name || '商品'}」の Shopify の在庫を、レジの数（${Number(row.pos || 0).toLocaleString()}）に合わせます。\nEC で売れて発送済みの分がある商品には使わないでください。`,
-      { title: 'レジの数を正にする', okLabel: '合わせる' }
-    );
-    if (!ok) return;
-    setMismatchSavingId(row.productId);
-    setReconcileError('');
-    try {
-      const idToken = await getAuth().currentUser?.getIdToken?.();
-      const result = await pushInventoryToShopify({ storeId, productIds: [row.productId], idToken, resolveLinkReview: true });
-      if (!result || Number(result.pushed || 0) === 0 || (result.userErrors || []).length) {
-        const reason = (result?.userErrors || []).map((entry) => entry?.message).filter(Boolean).join(' / ')
-          || (result?.skipped ? `送信されませんでした（${result.skipped}）` : 'Shopify へ送れませんでした');
-        throw new Error(reason);
-      }
-      setMismatchResolved((current) => ({ ...current, [row.productId]: { label: `Shopify を ${Number(row.pos || 0).toLocaleString()} に` } }));
-    } catch (error) {
-      setReconcileError(error?.message || 'Shopify の在庫を合わせられませんでした。');
-    } finally {
-      setMismatchSavingId('');
-    }
-  };
-
-  // apply=true: 不一致のレジ在庫をまとめて Shopify の手持ちに合わせる(夜間の自動補正を今すぐ行う)。
+  // apply=true: ずれている商品を、最後に在庫が動いた側の数に合わせる(夜間の点検を今すぐ行う)。
   const runInventoryReconcile = async ({ apply = false } = {}) => {
     if (!onReconcileInventory || reconcileRunning) return;
     if (apply) {
       const ok = await appConfirm(
-        'レジの在庫を、不一致の商品だけ Shopify の手持ちの数に合わせます。\nShopify で売れた分（発送済み）がレジに入っていないときに使います。\n途中でレジの数が変わった商品と、新しくひも付けた「要確認」の商品は合わせずに残します。',
-        { title: 'まとめて Shopify に合わせる', okLabel: '合わせる' }
+        'ずれている商品を、レジと Shopify のうち最後に在庫が動いた側の数に合わせます。\n途中でレジの数が変わった商品は合わせずに残します。',
+        { title: 'ずれを直す', okLabel: '直す' }
       );
       if (!ok) return;
     }
@@ -4784,13 +4756,17 @@ export const ShopifySettingsPanel = ({
     try {
       const result = await onReconcileInventory({ apply });
       setReconcileResult(result);
-      // まとめて合わせた行は「修正済み」にする(一覧の数は合わせる前の値なので、そのままだと直っていないように見える)。
+      // 直した行は「修正済み」にする(一覧の数は直す前の値なので、そのままだと直っていないように見える)。
       const appliedIds = new Set(result?.appliedProductIds || []);
-      if (appliedIds.size) {
+      const pushedIds = new Set(result?.pushedProductIds || []);
+      if (appliedIds.size || pushedIds.size) {
         const resolvedNow = {};
         (result?.mismatches || []).forEach((row) => {
-          if (row.reason === 'mismatch' && appliedIds.has(row.productId)) {
+          if (row.reason !== 'mismatch') return;
+          if (appliedIds.has(row.productId)) {
             resolvedNow[row.productId] = { label: `レジを ${Math.max(Number(row.shopify || 0), 0).toLocaleString()} に` };
+          } else if (pushedIds.has(row.productId)) {
+            resolvedNow[row.productId] = { label: `Shopify を ${Math.max(Number(row.pos || 0), 0).toLocaleString()} に` };
           }
         });
         setMismatchResolved(resolvedNow);
@@ -5322,9 +5298,9 @@ export const ShopifySettingsPanel = ({
         <div className="rounded-2xl border-2 border-gray-100 bg-white p-4">
           <div className="text-sm font-black text-gray-700">在庫の差分を確認（リコンサイル）</div>
           <p className="mt-1 text-[11px] font-bold leading-relaxed text-gray-500">
-            紐付け済み商品について、POSの在庫数とShopifyのon_handを突合します。
-            <br />この<span className="text-gray-500">確認ボタンは読み取りのみ</span>で在庫は修正しません（差分レポートを作成し、人が確認）。不一致があれば「まとめて Shopify に合わせる」で、夜間の自動補正を今すぐ行えます。
-            <br />※<span className="text-gray-500">毎日深夜03:00に自動リコンサイル</span>が走り、この店舗は差分を<span className="text-gray-500">自動補正します（POSをShopify on_handに合わせる＝Shopifyで売れた分をPOSへ反映）</span>。webフック取りこぼしの追いつき用です。
+            レジと Shopify は、どちらかで在庫が動くとすぐ相手に送られます（バーコードが同じ商品は自動でひも付けます）。
+            <br />この確認ボタンはずれを見るだけで、在庫は直しません。ずれがあれば「ずれを直す」で、<span className="text-gray-500">最後に在庫が動いた側の数</span>に合わせます。
+            <br />※毎日深夜03:00にも同じ点検が自動で走り、ずれを直します（送り損ねの穴埋め用）。
           </p>
 
           <div className="mt-3 flex items-center gap-3">
@@ -5360,12 +5336,12 @@ export const ShopifySettingsPanel = ({
                 ? `バーコードが同じでひも付いていなかった商品 ${Number(reconcileResult.autoLinkedCount).toLocaleString()}件を新しくひも付けました。`
                 : ''}
               <br />
-              {Number(reconcileResult.appliedCount || 0) > 0 || Number(reconcileResult.skippedChangedCount || 0) > 0
-                ? `Shopify に合わせた商品 ${Number(reconcileResult.appliedCount || 0).toLocaleString()}件${Number(reconcileResult.skippedChangedCount || 0) > 0 ? `（途中でレジの数が変わったため見送り ${Number(reconcileResult.skippedChangedCount).toLocaleString()}件）` : ''}。`
-                : 'レポートは inventoryReconcileReports に保存されました（自動修復なし）。'}
+              {Number(reconcileResult.appliedCount || 0) + Number(reconcileResult.pushedToShopifyCount || 0) > 0 || Number(reconcileResult.skippedChangedCount || 0) > 0
+                ? `ずれを直した商品 ${(Number(reconcileResult.appliedCount || 0) + Number(reconcileResult.pushedToShopifyCount || 0)).toLocaleString()}件（レジを直した ${Number(reconcileResult.appliedCount || 0).toLocaleString()}・Shopify を直した ${Number(reconcileResult.pushedToShopifyCount || 0).toLocaleString()}）${Number(reconcileResult.skippedChangedCount || 0) > 0 ? `（途中でレジの数が変わったため見送り ${Number(reconcileResult.skippedChangedCount).toLocaleString()}件）` : ''}。`
+                : 'ずれは見ただけで、まだ直していません。'}
             </div>
           )}
-          {reconcileResult?.ok && reconcileApplicableCount > 0 && Number(reconcileResult.appliedCount || 0) === 0 && (
+          {reconcileResult?.ok && reconcileApplicableCount > 0 && Number(reconcileResult.appliedCount || 0) + Number(reconcileResult.pushedToShopifyCount || 0) === 0 && (
             <div className="mt-3">
               <button
                 type="button"
@@ -5374,10 +5350,10 @@ export const ShopifySettingsPanel = ({
                 className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border-2 border-gray-700 bg-white px-5 text-sm font-black text-gray-800 transition hover:bg-gray-100 disabled:opacity-60"
               >
                 {reconcileRunning ? <LoadingSpinner size={14} /> : <Link size={16} />}
-                {reconcileRunning ? '合わせています…（数分かかります）' : `不一致 ${reconcileApplicableCount.toLocaleString()}件をまとめて Shopify に合わせる`}
+                {reconcileRunning ? '直しています…（数分かかります）' : `ずれ ${reconcileApplicableCount.toLocaleString()}件を直す`}
               </button>
               <p className="mt-1 text-[11px] font-bold leading-relaxed text-gray-500">
-                レジの数を Shopify の手持ちに合わせます。店で数えた数のほうが正しい商品は、下の一覧で個別に直してください。
+                最後に在庫が動いた側の数に合わせます。店で数えた数のほうが正しい商品は、下の一覧で数を入れて保存してください。
               </p>
             </div>
           )}
@@ -5399,11 +5375,6 @@ export const ShopifySettingsPanel = ({
                     <div key={row.productId} className="flex items-center gap-3 px-3 py-2.5">
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-black text-gray-800">{row.name || '(名称未設定)'}</div>
-                        {row.needsReview && !resolved && (
-                          <div className="text-[11px] font-black text-amber-700">
-                            新しくひも付け・要確認：数を決めるまで在庫は同期しません（保存かレジが正で決めてください）
-                          </div>
-                        )}
                         <div className="truncate text-[11px] font-bold text-gray-500">
                           {[row.sku, row.barcode].filter(Boolean).join(' / ') || 'コードなし'}
                         </div>
@@ -5431,15 +5402,6 @@ export const ShopifySettingsPanel = ({
                           >
                             {mismatchSavingId === row.productId ? '…' : '保存'}
                           </button>
-                          <button
-                            type="button"
-                            disabled={mismatchSavingId === row.productId}
-                            onClick={() => keepPosInventory(row)}
-                            title="レジの数はそのままで、Shopify の在庫をレジの数に合わせます"
-                            className="inline-flex h-9 items-center rounded-lg border-2 border-gray-300 bg-white px-2 text-xs font-black text-gray-700 transition hover:bg-gray-100 disabled:opacity-40"
-                          >
-                            レジが正
-                          </button>
                         </div>
                       )}
                     </div>
@@ -5452,7 +5414,7 @@ export const ShopifySettingsPanel = ({
           {reconcileResult?.ok && reconcileMissingRows.length > 0 && (
             <div className="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-gray-50">
               <div className="border-b border-gray-200 px-3 py-2 text-[11px] font-black leading-relaxed text-gray-500">
-                Shopify側に無し（要確認）{reconcileMissingRows.length.toLocaleString()}件 — 紐付けは有るがShopifyに在庫データが無い（幽霊リンク/削除済み等）。在庫合わせでは直せません。
+                Shopify側に無し {reconcileMissingRows.length.toLocaleString()}件 — ひも付け先の Shopify 商品が消えていて、同じバーコードの商品も見つからないもの。Shopify に同じバーコードで登録すると自動でひも付きます。
               </div>
               <div className="max-h-60 divide-y divide-gray-100 overflow-y-auto">
                 {reconcileMissingRows.map((row) => (
