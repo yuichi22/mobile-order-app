@@ -70,3 +70,34 @@ export const planBarcodeAutoLinks = ({ products = [], byBarcode = new Map(), exi
   }
   return { links, skipped };
 };
+
+// Shopify をバーコードで検索した結果から、ひも付けてよい variant を1つ選ぶ(2026-12-01 石原さん・ボス要望:
+// ボタンなしで、レジの在庫が変わったら同じバーコードの Shopify 商品と連動させる)。
+// 検索は部分一致もありうるのでバーコードの完全一致だけを見る。非公開(ARCHIVED)は使わない。
+// 公開中・下書きなど使える候補が2つ以上あるときは、どれか決められないので null。
+export const pickShopifyVariantForBarcode = (variants = [], barcode = '') => {
+  const target = text(barcode);
+  if (!target) return null;
+  const candidates = variants.filter((variant) => text(variant?.barcode) === target
+    && text(variant?.inventoryItemId)
+    && text(variant?.productStatus).toUpperCase() !== 'ARCHIVED');
+  if (candidates.length !== 1) return null;
+  const [variant] = candidates;
+  return {
+    shopifyProductId: text(variant.productId),
+    variantId: text(variant.variantId),
+    inventoryItemId: text(variant.inventoryItemId),
+    status: text(variant.productStatus).toUpperCase()
+  };
+};
+
+// Shopify の検索クエリ(productVariants の query)。バーコードは数字以外も来るので引用符で囲む。
+export const buildBarcodeSearchQuery = (barcodes = []) => barcodes
+  .map((barcode) => text(barcode).replace(/["\\]/g, ''))
+  .filter(Boolean)
+  .map((barcode) => `barcode:"${barcode}"`)
+  .join(' OR ');
+
+// 送信で Shopify に「在庫アイテムが見つからない」と断られたか(ひも付け先が消えた)。
+export const isInventoryItemNotFoundError = (error) => /could not be found|does not exist|not found/i
+  .test(text(error?.message));

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import * as autoLinkCore from './shopifyAutoLinkCore.js';
 import { indexShopifyVariantsByBarcode, planBarcodeAutoLinks } from './shopifyAutoLinkCore.js';
 
 const v = (barcode, n, status = 'ACTIVE') => ({
@@ -95,4 +96,20 @@ test('消えたひも付け先は、ほかの商品の付け直しを邪魔し�
     ]
   });
   assert.deepEqual(links.map((l) => l.productId), ['a']);
+});
+
+test('バーコード検索の結果から、完全一致・使える候補が1つのときだけ選ぶ', () => {
+  const { pickShopifyVariantForBarcode } = autoLinkCore;
+  assert.equal(pickShopifyVariantForBarcode([v('111', 1)], '111').inventoryItemId, 'gid://shopify/InventoryItem/1');
+  assert.equal(pickShopifyVariantForBarcode([v('1111', 1)], '111'), null);
+  assert.equal(pickShopifyVariantForBarcode([v('111', 1), v('111', 2)], '111'), null);
+  assert.equal(pickShopifyVariantForBarcode([v('111', 1, 'ARCHIVED'), v('111', 2, 'DRAFT')], '111').variantId, 'gid://shopify/ProductVariant/2');
+  assert.equal(pickShopifyVariantForBarcode([v('111', 1)], ''), null);
+});
+
+test('検索クエリと「見つからない」の判定', () => {
+  const { buildBarcodeSearchQuery, isInventoryItemNotFoundError } = autoLinkCore;
+  assert.equal(buildBarcodeSearchQuery(['111', ' 22"2 ', '']), 'barcode:"111" OR barcode:"222"');
+  assert.equal(isInventoryItemNotFoundError({ message: 'The specified inventory item could not be found.' }), true);
+  assert.equal(isInventoryItemNotFoundError({ message: 'Quantity must be positive' }), false);
 });
