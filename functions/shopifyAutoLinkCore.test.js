@@ -57,3 +57,42 @@ test('レジ側のバーコード重複・ほかの商品にひも付き済み�
   assert.equal(links.length, 0);
   assert.deepEqual(skipped, { duplicateInPos: 2, itemAlreadyLinked: 1 });
 });
+
+test('ひも付け先が Shopify から消えた商品は、同じバーコードの商品へ付け直す', () => {
+  const { byBarcode } = indexShopifyVariantsByBarcode([v('111', 1), v('222', 2)]);
+  const existingItemIds = new Set(['gid://shopify/InventoryItem/1', 'gid://shopify/InventoryItem/2']);
+  const { links } = planBarcodeAutoLinks({
+    byBarcode,
+    existingItemIds,
+    products: [
+      { id: 'a', barcode: '111', shopifyInventoryItemId: 'gid://shopify/InventoryItem/900' },
+      { id: 'b', barcode: '222', shopifyInventoryItemId: 'gid://shopify/InventoryItem/2' },
+      { id: 'c', barcode: '333', shopifyInventoryItemId: 'gid://shopify/InventoryItem/901' }
+    ]
+  });
+  assert.deepEqual(links.map((l) => l.productId), ['a']);
+  assert.equal(links[0].inventoryItemId, 'gid://shopify/InventoryItem/1');
+  assert.equal(links[0].previousInventoryItemId, 'gid://shopify/InventoryItem/900');
+});
+
+test('Shopify の一覧を渡さないときは、ひも付き済みの商品に触らない', () => {
+  const { byBarcode } = indexShopifyVariantsByBarcode([v('111', 1)]);
+  const { links } = planBarcodeAutoLinks({
+    byBarcode,
+    products: [{ id: 'a', barcode: '111', shopifyInventoryItemId: 'gid://shopify/InventoryItem/900' }]
+  });
+  assert.equal(links.length, 0);
+});
+
+test('消えたひも付け先は、ほかの商品の付け直しを邪魔しない', () => {
+  const { byBarcode } = indexShopifyVariantsByBarcode([v('111', 1)]);
+  const { links } = planBarcodeAutoLinks({
+    byBarcode,
+    existingItemIds: new Set(['gid://shopify/InventoryItem/1']),
+    products: [
+      { id: 'a', barcode: '111', shopifyInventoryItemId: 'gid://shopify/InventoryItem/900' },
+      { id: 'z', barcode: 'x', shopifyInventoryItemId: 'gid://shopify/InventoryItem/900' }
+    ]
+  });
+  assert.deepEqual(links.map((l) => l.productId), ['a']);
+});

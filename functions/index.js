@@ -5004,6 +5004,34 @@ const isShopifyDryRun = () => ['1', 'true', 'yes'].includes(
 // - inventorySyncEnabled かつ locationId 設定時のみ。商品単位OFF・未連携はスキップ。
 // - dry-run 時は送信せずログのみ(件数は返す)。
 // resolveLinkReview: 差分一覧で人が数を決めた(保存・レジが正)とき。自動ひも付けの要確認を外して送る。
+// Shopify が在庫の送信を断った(userErrors)ときは、成功扱いで消えないよう inventorySyncLog に残す。
+// 「在庫アイテムが見つからない」= Shopify 側で商品を消した・作り直したなど。夜間点検がバーコードで付け直す。
+// field は ['input', 'setQuantities', '<番号>', ...] の形で、番号から商品を引く。
+const recordShopifyPushRejections = async ({ storeRef, errors, chunk, productIds }) => {
+  try {
+    console.error('[runShopifyInventoryPush] rejected by Shopify', { storeId: storeRef.id, errors: errors.slice(0, 20) });
+    const batch = db.batch();
+    errors.slice(0, 200).forEach((err) => {
+      const field = Array.isArray(err?.field) ? err.field : [];
+      const index = Number(field[2]);
+      const hasIndex = field[1] === 'setQuantities' && Number.isInteger(index) && index >= 0 && index < chunk.length;
+      batch.set(storeRef.collection('inventorySyncLog').doc(), {
+        direction: 'pos_to_shopify',
+        ok: false,
+        productId: hasIndex ? productIds[index] : '',
+        inventoryItemId: hasIndex ? chunk[index].inventoryItemId : '',
+        quantity: hasIndex ? chunk[index].quantity : null,
+        message: String(err?.message || '').slice(0, 300),
+        field: field.map(String),
+        at: FieldValue.serverTimestamp()
+      });
+    });
+    await batch.commit();
+  } catch (error) {
+    console.error('[runShopifyInventoryPush] failed to record rejections', error?.message);
+  }
+};
+
 const runShopifyInventoryPush = async ({ storeId, productIds = [], resolveLinkReview = false }) => {
   const normalizedStoreId = String(storeId || '').trim();
   const ids = Array.isArray(productIds)
@@ -5019,6 +5047,7 @@ const runShopifyInventoryPush = async ({ storeId, productIds = [], resolveLinkRe
   if (!locationId) return { pushed: 0, skipped: 'noLocationId', userErrors: [] };
 
   const setQuantities = [];
+  const productIdsForQuantities = []; // setQuantities と同じ並び(userErrors の field の番号から商品を引く)
   for (const id of ids) {
     const snap = await storeRef.collection('products').doc(id).get();
     if (!snap.exists) continue;
@@ -5034,6 +5063,7 @@ const runShopifyInventoryPush = async ({ storeId, productIds = [], resolveLinkRe
     }
     const quantity = Math.max(Number(product.inventoryQuantity ?? product.quantity ?? 0), 0);
     setQuantities.push({ inventoryItemId, locationId, quantity });
+    productIdsForQuantities.push(id);
   }
   if (setQuantities.length === 0) return { pushed: 0, skipped: 'noLinkedItems', userErrors: [] };
 
@@ -5059,7 +5089,15 @@ const runShopifyInventoryPush = async ({ storeId, productIds = [], resolveLinkRe
       variables: { input: { reason: 'correction', setQuantities: chunk } }
     });
     const errs = data.inventorySetOnHandQuantities?.userErrors || [];
-    if (errs.length) userErrors.push(...errs);
+    if (errs.length) {
+      userErrors.push(...errs);
+      await recordShopifyPushRejections({
+        storeRef,
+        errors: errs,
+        chunk,
+        productIds: productIdsForQuantities.slice(i, i + 250)
+      });
+    }
     pushed += chunk.length;
   }
   return { pushed, userErrors };
@@ -5390,7 +5428,8 @@ const buildShopifyOnHandMap = async ({ shopDomain, accessToken, locationNumericS
     if (cursor) await sleepMs(500); // ペース調整(スロットル回避)
   } while (cursor && pages < 1000);
 
-  return { onHandByItemGid, variants };
+  // complete: 最後のページまで読めた(=ここに無い在庫アイテムは Shopify に無いと言える)。
+  return { onHandByItemGid, variants, complete: !cursor };
 };
 
 // onHandMapCache: 同じ Shopify ストア・ロケーションを見る店舗(HAUS の store_ar2y9 と store_0a558)で
@@ -5423,14 +5462,20 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
     onHandPromise = buildShopifyOnHandMap({ shopDomain, accessToken, locationNumericSet });
     onHandMapCache?.set(mapKey, onHandPromise);
   }
-  const { onHandByItemGid, variants: shopifyVariants } = await onHandPromise;
+  const { onHandByItemGid, variants: shopifyVariants, complete: shopifyScanComplete } = await onHandPromise;
 
   // POS で新商品として登録し Shopify に手で variant を足した商品は、ひも付けが無く在庫が同期されない。
   // バーコードが1対1で一致するものをここでひも付ける。数が違うものは shopifyLinkNeedsReview を立て、
   // 人が差分一覧で決めるまで自動補正・在庫の送受信をしない(2026-11-24 石原さん決定)。
   const productRows = productsSnap.docs.map((docSnap) => ({ id: docSnap.id, ref: docSnap.ref, ...(docSnap.data() || {}) }));
   const { byBarcode } = indexShopifyVariantsByBarcode(shopifyVariants);
-  const { links: autoLinks, skipped: autoLinkSkipped } = planBarcodeAutoLinks({ products: productRows, byBarcode });
+  // ひも付け先が Shopify から消えた商品(削除・作り直し)も、同じバーコードの商品へ付け直す。
+  // 走査が全件そろったときだけ(途中で切れたら「無い」と言えないため)。
+  const { links: autoLinks, skipped: autoLinkSkipped } = planBarcodeAutoLinks({
+    products: productRows,
+    byBarcode,
+    existingItemIds: shopifyScanComplete ? new Set(onHandByItemGid.keys()) : null
+  });
   const rowById = new Map(productRows.map((row) => [row.id, row]));
   const autoLinkedProductIds = [];
   for (let i = 0; i < autoLinks.length; i += 400) {
@@ -5446,7 +5491,8 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
         shopifyInventoryItemId: link.inventoryItemId,
         shopifyStatus: link.status,
         shopifyLinkedAt: FieldValue.serverTimestamp(),
-        shopifyLinkedBy: 'reconcileBarcode',
+        shopifyLinkedBy: link.previousInventoryItemId ? 'reconcileBarcodeRelink' : 'reconcileBarcode',
+        ...(link.previousInventoryItemId ? { shopifyPreviousInventoryItemId: link.previousInventoryItemId } : {}),
         shopifyLinkNeedsReview: needsReview,
         updatedAt: FieldValue.serverTimestamp()
       }, { merge: true });
