@@ -39,7 +39,8 @@ const savePendingHandoff = (pending) => {
 const clearPendingHandoff = () => {
   try { window.sessionStorage.removeItem(PENDING_HANDOFF_KEY); } catch { /* noop */ }
 };
-const EMPTY_FORM = { name: '', brandId: '', brandName: '', sku: '', barcode: '', size: '', colorName: '', priceTaxExcluded: '', stockIn: '1', labelEnabled: false };
+const EMPTY_FORM = { name: '', brandId: '', brandName: '', sku: '', barcode: '', size: '', colorName: '', priceTaxExcluded: '', stockIn: '1', labelEnabled: true };
+// ↑ バーコード空＝保存時に在庫コード(2始まり)を自動発行するので、ラベルは最初からON表示(OFFにもできる)。
 const norm = (s) => String(s || '').trim().toLowerCase();
 // 在庫コード(2始まり13桁のインストアコード)判定。発行時はラベル印刷を自動ONにする。
 const isInstoreBarcode = (value) => /^2\d{12}$/.test(String(value || '').trim());
@@ -360,8 +361,8 @@ export default function MobileTagRegisterPage() {
       barcode = barcode ? toHalfWidthCode(barcode) : await issueInstoreBarcode(storeId);
       const priceTaxExcluded = String(form.priceTaxExcluded) !== '' ? Number(form.priceTaxExcluded) : null;
       const priceTaxIncluded = Number.isFinite(priceTaxExcluded) ? Math.floor(priceTaxExcluded * 1.1) : null;
-      // 在庫コード(2始まり)は自動でラベル印刷ON。入庫数を登録と同時に入庫。
-      const labelEnabled = Boolean(form.labelEnabled) || isInstoreBarcode(barcode);
+      // ラベル印刷は画面のON/OFFどおり(在庫コードは既定ONだが、OFFにしたら印刷しない)。入庫数を登録と同時に入庫。
+      const labelEnabled = Boolean(form.labelEnabled);
       const stockInQuantity = Math.max(0, Math.floor(Number(form.stockIn) || 0));
       await saveProductMasterItem(storeId, {
         name: form.name.trim(),
