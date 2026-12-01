@@ -35,11 +35,21 @@ export const indexShopifyVariantsByBarcode = (variants = []) => {
 // - すでにひも付いている商品・在庫同期 OFF の商品・バーコードの無い商品は対象外
 // - レジ側に同じバーコードの未ひも付け商品が2つ以上あるときは対象外
 // - その在庫アイテムに、この店舗の別の商品がもうひも付いているときは対象外(通知が片方にしか届かないため)
-export const planBarcodeAutoLinks = ({ products = [], byBarcode = new Map() }) => {
-  const linkedItemIds = new Set(products.map((p) => text(p?.shopifyInventoryItemId)).filter(Boolean));
+// existingItemIds(Shopify に今ある在庫アイテムの集合)を渡すと、ひも付け先が Shopify から消えた商品
+// (削除・作り直し・バリエーションの入れ替え)も未ひも付けとして扱い、同じバーコードの商品へ付け直す。
+// 送信が「在庫アイテムが見つからない」で断られ続けていた(2026-12-01 HAUS JAN 2000000008172)。
+// 走査が途中で切れたときに誤って外さないよう、全件そろったときだけ渡すこと。
+export const planBarcodeAutoLinks = ({ products = [], byBarcode = new Map(), existingItemIds = null }) => {
+  const isStale = (product) => {
+    const itemId = text(product?.shopifyInventoryItemId);
+    return Boolean(itemId) && existingItemIds instanceof Set && !existingItemIds.has(itemId);
+  };
+  const linkedItemIds = new Set(
+    products.filter((p) => !isStale(p)).map((p) => text(p?.shopifyInventoryItemId)).filter(Boolean)
+  );
   const unlinkedByBarcode = new Map();
   for (const product of products) {
-    if (text(product?.shopifyInventoryItemId)) continue;
+    if (text(product?.shopifyInventoryItemId) && !isStale(product)) continue;
     if (product?.shopifyInventorySyncDisabled === true) continue;
     const barcode = text(product?.barcode);
     if (!barcode || !byBarcode.has(barcode)) continue;
@@ -55,7 +65,8 @@ export const planBarcodeAutoLinks = ({ products = [], byBarcode = new Map() }) =
     const target = byBarcode.get(barcode);
     if (linkedItemIds.has(target.inventoryItemId)) { skipped.itemAlreadyLinked += 1; continue; }
     linkedItemIds.add(target.inventoryItemId);
-    links.push({ ...target, productId: text(list[0].id), barcode });
+    const previous = text(list[0].shopifyInventoryItemId);
+    links.push({ ...target, productId: text(list[0].id), barcode, ...(previous ? { previousInventoryItemId: previous } : {}) });
   }
   return { links, skipped };
 };
