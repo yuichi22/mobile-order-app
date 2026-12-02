@@ -133,6 +133,24 @@ const buildDateRangeFromInput = (dateInputValue) => {
   };
 };
 
+// 選択日の伝票(orders/transactions)を画面の外に持っておくキャッシュ。
+// POS はカートに商品を入れるたびに履歴ペインを外し、会計後に付け直す(=毎回読み直し)。
+// 店×日付ごとに前回の結果を覚えておき、付け直したときは即表示して裏で読み直す。
+const HISTORY_CACHE_MAX_ENTRIES = 8;
+const historyOrdersCache = new Map();
+const historyTransactionsCache = new Map();
+const buildHistoryCacheKey = (storeId, dateValue) => (
+  storeId && dateValue ? `${storeId}|${dateValue}` : ''
+);
+const writeHistoryCache = (cache, key, value) => {
+  if (!key) return;
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > HISTORY_CACHE_MAX_ENTRIES) {
+    cache.delete(cache.keys().next().value);
+  }
+};
+
 // 履歴の閲覧レジ切替で「全体(全レジ横断)」を表す擬似ID。
 const ALL_REGISTERS_ID = '__all__';
 
@@ -557,7 +575,13 @@ export const PosTransactionHistory = ({
   };
   const [orders, setOrders] = useState([]);
   const [transactions, setTransactions] = useState([]);
+  // loading=orders(未会計・テーブル伝票)、transactionsLoading=会計済み取引。
+  // 会計済みタブは取引だけで描けるので、orders の読み込み(5本＋セッション補完)を待たない。
   const [loading, setLoading] = useState(true);
+  const [transactionsLoading, setTransactionsLoading] = useState(true);
+  // 今の orders / transactions がどの「店|日付」のものか(キャッシュへ書き戻す先)。
+  const ordersCacheKeyRef = useRef('');
+  const transactionsCacheKeyRef = useRef('');
   // 展開中の伝票ID(複数同時に開ける)。クリックした場所でその場展開/収納し、
   // 開いた伝票はタブを切り替えるまで開きっぱなしにする。
   const [expandedTicketIds, setExpandedTicketIds] = useState(() => new Set());
@@ -1779,7 +1803,17 @@ export const PosTransactionHistory = ({
   useEffect(() => {
     if (!storeId) return undefined;
 
-    setLoading(true);
+    const cacheKey = buildHistoryCacheKey(storeId, selectedPaidDateRange ? selectedPaidDate : '');
+    const cachedOrders = cacheKey ? historyOrdersCache.get(cacheKey) : null;
+    if (cachedOrders) {
+      // 前回の結果を即表示し、下で読み直して差し替える。
+      ordersCacheKeyRef.current = cacheKey;
+      setOrders(cachedOrders);
+      setLoading(false);
+    } else {
+      ordersCacheKeyRef.current = '';
+      setLoading(true);
+    }
 
     const ordersCollection = collection(db, 'stores', storeId, 'orders');
 
@@ -1798,6 +1832,7 @@ export const PosTransactionHistory = ({
       );
 
       return onSnapshot(ordersQuery, (snapshot) => {
+        ordersCacheKeyRef.current = '';
         setOrders(snapshot.docs.map(mapOrderDoc));
         setLoading(false);
       });
@@ -1844,10 +1879,12 @@ export const PosTransactionHistory = ({
 
         if (!isActive) return;
 
+        ordersCacheKeyRef.current = cacheKey;
         setOrders(mergedDocs.map(mapOrderDoc));
       } catch (error) {
         console.error('[PosTransactionHistory] failed to load orders for selected date', error);
-        if (isActive) setOrders([]);
+        // キャッシュを出しているときはそのまま残す(通信エラーで一覧を空にしない)。
+        if (isActive && !cachedOrders) setOrders([]);
       } finally {
         if (isActive) setLoading(false);
       }
@@ -1858,12 +1895,25 @@ export const PosTransactionHistory = ({
     return () => {
       isActive = false;
     };
+    // selectedPaidDate は selectedPaidDateRange と一緒に変わる(キャッシュキー用)。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storeId, selectedPaidDateRange]);
 
   useEffect(() => {
     if (!storeId) return undefined;
 
     const transactionsCollection = collection(db, 'stores', storeId, 'transactions');
+
+    const cacheKey = buildHistoryCacheKey(storeId, selectedPaidDateRange ? selectedPaidDate : '');
+    const cachedTransactions = cacheKey ? historyTransactionsCache.get(cacheKey) : null;
+    if (cachedTransactions) {
+      transactionsCacheKeyRef.current = cacheKey;
+      setTransactions(cachedTransactions);
+      setTransactionsLoading(false);
+    } else {
+      transactionsCacheKeyRef.current = '';
+      setTransactionsLoading(true);
+    }
 
     const mapTransactionDoc = (transactionDoc) => {
       const data = transactionDoc.data();
@@ -1884,7 +1934,9 @@ export const PosTransactionHistory = ({
       );
 
       return onSnapshot(transactionsQuery, (snapshot) => {
+        transactionsCacheKeyRef.current = '';
         setTransactions(snapshot.docs.map(mapTransactionDoc));
+        setTransactionsLoading(false);
       });
     }
 
@@ -1916,10 +1968,13 @@ export const PosTransactionHistory = ({
         if (!isActive) return;
 
         const mergedDocs = mergeDocsById(paidAtSnapshot.docs, timestampSnapshot.docs);
+        transactionsCacheKeyRef.current = cacheKey;
         setTransactions(mergedDocs.map(mapTransactionDoc));
       } catch (error) {
         console.error('[PosTransactionHistory] failed to load transactions for selected date', error);
-        if (isActive) setTransactions([]);
+        if (isActive && !cachedTransactions) setTransactions([]);
+      } finally {
+        if (isActive) setTransactionsLoading(false);
       }
     };
 
@@ -1928,7 +1983,16 @@ export const PosTransactionHistory = ({
     return () => {
       isActive = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storeId, selectedPaidDateRange]);
+
+  // 読み込み結果とその場の更新(取消・支払方法の訂正など)をキャッシュへ書き戻す。
+  useEffect(() => {
+    writeHistoryCache(historyOrdersCache, ordersCacheKeyRef.current, orders);
+  }, [orders]);
+  useEffect(() => {
+    writeHistoryCache(historyTransactionsCache, transactionsCacheKeyRef.current, transactions);
+  }, [transactions]);
 
   const transactionsBySession = useMemo(() => {
     const map = new Map();
@@ -2607,6 +2671,13 @@ export const PosTransactionHistory = ({
   }, [filter, groupedTickets, paidSessionTickets, selectedPaidDate, cancelledTransactionTickets]);
 
 
+
+  // 会計済み(検索結果含む)は取引だけ、未会計は orders だけ、取消は両方を待つ。
+  const listLoading = filter === 'paid'
+    ? (!searchMode && transactionsLoading)
+    : filter === 'cancelled'
+      ? (loading || transactionsLoading)
+      : loading;
 
   const displayTickets = useMemo(() => {
     if (filter !== 'paid') return filteredTickets;
@@ -3437,13 +3508,13 @@ export const PosTransactionHistory = ({
           );
         })}
 
-        {filter !== 'hold' && filter !== 'groom' && loading && (
+        {filter !== 'hold' && filter !== 'groom' && listLoading && (
           <div className="py-10 text-center">
               <LoadingSpinner size={32} className="inline" />
           </div>
         )}
 
-        {filter !== 'hold' && filter !== 'groom' && !loading && displayTickets.length === 0 && (
+        {filter !== 'hold' && filter !== 'groom' && !listLoading && displayTickets.length === 0 && (
           <div className="flex flex-col items-center gap-3 py-12 text-center text-gray-500">
             <div className={`flex h-14 w-14 items-center justify-center rounded-2xl ${
               filter === 'paid' && paidPaymentFilter === 'cash'
@@ -3480,7 +3551,7 @@ export const PosTransactionHistory = ({
           </div>
         )}
 
-        {filter !== 'hold' && filter !== 'groom' && !loading && displayTickets.map((ticket) => {
+        {filter !== 'hold' && filter !== 'groom' && !listLoading && displayTickets.map((ticket) => {
           const isExpanded = expandedTicketIds.has(ticket.id);
           const isPaid = ticket.status === 'paid';
           const isCancelled = ticket.status === 'cancelled';
