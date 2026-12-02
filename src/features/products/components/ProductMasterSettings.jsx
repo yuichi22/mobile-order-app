@@ -1069,7 +1069,8 @@ const ProductMasterTable = ({
   onSaveBrand,
   onSaveSupplier,
   onSaved,
-  labelPrinterSettings
+  labelPrinterSettings,
+  shopifyAutoSyncVariantFields = false
 }) => {
   const [draftRows, setDraftRows] = useState({});
 
@@ -1939,7 +1940,9 @@ const ProductMasterTable = ({
   }, [draftRows, groupedProducts, pendingShopifySyncProductIds, productByIdMap]);
 
   const editedShopifyGroups = shopifySyncTargetGroups.createTargets;
-  const editedSyncedShopifyGroups = shopifySyncTargetGroups.updateTargets;
+  // 「SKU・JAN」「価格」の自動反映が両方ONなら、Shopify とつながった商品は「更新」の保存だけで
+  // サーバー(enqueueShopifyVariantSync)が反映するので、「Shopify同期」ボタンは下書き作成のときだけ出す。
+  const editedSyncedShopifyGroups = shopifyAutoSyncVariantFields ? [] : shopifySyncTargetGroups.updateTargets;
   const shopifySyncTargetGroupCount = editedShopifyGroups.length + editedSyncedShopifyGroups.length;
 
   const stockInTargetRows = useMemo(() => (
@@ -2716,6 +2719,9 @@ const ProductMasterTable = ({
       ...targetLines,
       '',
       stockInTargetRows.length > 0 ? `入庫反映: ${stockInTargetRows.length}件` : '',
+      shopifyAutoSyncVariantFields && editedProductRows.some((row) => String(row.shopifyVariantId || '').trim())
+        ? 'Shopify とつながった商品は、価格・SKU・JAN と在庫が自動で Shopify に反映されます。'
+        : '',
       stockInTargetRows.length > 0
         ? (activeStocktake
           ? '棚卸し中のため、入庫数はlive在庫ではなく棚卸しカウントへ反映します(入庫履歴は記録)。'
@@ -2726,6 +2732,24 @@ const ProductMasterTable = ({
     ].filter((line) => line !== '').join('\n');
 
     if (!(await appConfirm(message, { title: '商品マスター更新', okLabel: '実行する' }))) return;
+
+    // 自動反映がOFFの店では、保存で下書きが消えても「Shopify同期」ボタンが残るよう、
+    // Shopify とつながった商品で価格・SKU・JAN・名前などを変えた行を同期待ちにしておく。
+    const pendingShopifyProductIds = shopifyAutoSyncVariantFields
+      ? []
+      : editedProductRows
+        .filter((row) => String(row.shopifyVariantId || '').trim())
+        .filter((row) => {
+          const original = productByIdMap.get(row.id);
+          if (!original) return false;
+          return getProductDraftChangedFields(row, original).some((field) => ![
+            'stockInQuantityDraft',
+            'orderLotValue',
+            'reorderPoint',
+            'reorderQuantity'
+          ].includes(field));
+        })
+        .map((row) => row.id);
 
     setProductMasterBulkSaving(true);
     // 入庫自動印刷: ラベルON かつ 入庫数>0 の商品を入庫枚数ぶん収集する。
@@ -2757,6 +2781,7 @@ const ProductMasterTable = ({
 
       // 要修正モード中なら、不備が解消した行を一覧とボタン件数から取り除く。
       pruneResolvedDeficientProducts(savedPayloads);
+      markPendingShopifySyncProducts(pendingShopifyProductIds);
 
       onSaved?.();
       saveSucceeded = true;
@@ -8606,6 +8631,7 @@ const ProductMasterSettings = ({
                 onDeleteProduct={onDeleteProduct}
                 onCreateShopifyDraftProduct={onCreateShopifyDraftProduct}
                 onUpdateShopifyProduct={onUpdateShopifyProduct}
+                shopifyAutoSyncVariantFields={Boolean(shopifySettings?.autoSyncVariantCodes && shopifySettings?.autoSyncVariantPrice)}
                 onSaveBrand={onSaveBrand}
                 onSaveSupplier={onSaveSupplier}
                 onSaved={onSaved}
