@@ -582,6 +582,9 @@ export const PosTransactionHistory = ({
   // 今の orders / transactions がどの「店|日付」のものか(キャッシュへ書き戻す先)。
   const ordersCacheKeyRef = useRef('');
   const transactionsCacheKeyRef = useRef('');
+  // 会計済み取引(paidAt の範囲)を読み終えた「店|日付」。orders はこれが揃ってから読む
+  // (同時に読むと iPad の回線を取り合って会計済みの表示が遅れるため)。
+  const [transactionsLoadedKey, setTransactionsLoadedKey] = useState('');
   // 展開中の伝票ID(複数同時に開ける)。クリックした場所でその場展開/収納し、
   // 開いた伝票はタブを切り替えるまで開きっぱなしにする。
   const [expandedTicketIds, setExpandedTicketIds] = useState(() => new Set());
@@ -1800,6 +1803,14 @@ export const PosTransactionHistory = ({
     );
   })();
 
+  // 今の表示条件(店×日付)のキー。日付なし(直近の購読)は live。
+  const currentHistoryKey = buildHistoryCacheKey(storeId, selectedPaidDateRange ? selectedPaidDate : '')
+    || (storeId ? `${storeId}|live` : '');
+  // 未会計・取消タブは orders が主役なのですぐ読む。それ以外は会計済み取引の後。
+  const ordersFetchAllowed = filter === 'unpaid'
+    || filter === 'cancelled'
+    || (Boolean(currentHistoryKey) && transactionsLoadedKey === currentHistoryKey);
+
   useEffect(() => {
     if (!storeId) return undefined;
 
@@ -1814,6 +1825,9 @@ export const PosTransactionHistory = ({
       ordersCacheKeyRef.current = '';
       setLoading(true);
     }
+
+    // 会計済み取引を読み終えるまで orders(5本＋セッション補完)は読み始めない。
+    if (!ordersFetchAllowed) return undefined;
 
     const ordersCollection = collection(db, 'stores', storeId, 'orders');
 
@@ -1897,7 +1911,7 @@ export const PosTransactionHistory = ({
     };
     // selectedPaidDate は selectedPaidDateRange と一緒に変わる(キャッシュキー用)。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storeId, selectedPaidDateRange]);
+  }, [storeId, selectedPaidDateRange, ordersFetchAllowed]);
 
   useEffect(() => {
     if (!storeId) return undefined;
@@ -1906,10 +1920,12 @@ export const PosTransactionHistory = ({
 
     const cacheKey = buildHistoryCacheKey(storeId, selectedPaidDateRange ? selectedPaidDate : '');
     const cachedTransactions = cacheKey ? historyTransactionsCache.get(cacheKey) : null;
+    const loadedKey = cacheKey || `${storeId}|live`;
     if (cachedTransactions) {
       transactionsCacheKeyRef.current = cacheKey;
       setTransactions(cachedTransactions);
       setTransactionsLoading(false);
+      setTransactionsLoadedKey(loadedKey);
     } else {
       transactionsCacheKeyRef.current = '';
       setTransactionsLoading(true);
@@ -1937,6 +1953,7 @@ export const PosTransactionHistory = ({
         transactionsCacheKeyRef.current = '';
         setTransactions(snapshot.docs.map(mapTransactionDoc));
         setTransactionsLoading(false);
+        setTransactionsLoadedKey(loadedKey);
       });
     }
 
@@ -1960,21 +1977,42 @@ export const PosTransactionHistory = ({
           limit(1000)
         );
 
-        const [paidAtSnapshot, timestampSnapshot] = await Promise.all([
-          getDocs(paidAtQuery),
-          getDocs(timestampQuery)
-        ]);
+        // 会計時は timestamp と paidAt を同時に書くので、ほぼ全件が両方の範囲に入る。
+        // 2本を同時に読むと同じ伝票を2回ダウンロードすることになるため、
+        // paidAt の結果で先に一覧を出し、timestamp 側は後から「足りない分だけ」足す
+        // (paidAt を持たない古い伝票などの取りこぼし防止)。
+        const paidAtSnapshot = await getDocs(paidAtQuery);
 
         if (!isActive) return;
 
-        const mergedDocs = mergeDocsById(paidAtSnapshot.docs, timestampSnapshot.docs);
         transactionsCacheKeyRef.current = cacheKey;
-        setTransactions(mergedDocs.map(mapTransactionDoc));
+        setTransactions(paidAtSnapshot.docs.map(mapTransactionDoc));
+        setTransactionsLoading(false);
+        setTransactionsLoadedKey(loadedKey);
+
+        const timestampSnapshot = await getDocs(timestampQuery);
+
+        if (!isActive) return;
+
+        const paidAtIds = new Set(paidAtSnapshot.docs.map((docSnap) => docSnap.id));
+        const extraDocs = timestampSnapshot.docs.filter((docSnap) => !paidAtIds.has(docSnap.id));
+        if (extraDocs.length > 0) {
+          const extraTransactions = extraDocs.map(mapTransactionDoc);
+          // その場の更新(取消など)を消さないよう、まだ無い ID だけ足す。
+          setTransactions((prev) => {
+            const knownIds = new Set(prev.map((transaction) => transaction.id));
+            const additions = extraTransactions.filter((transaction) => !knownIds.has(transaction.id));
+            return additions.length > 0 ? [...prev, ...additions] : prev;
+          });
+        }
       } catch (error) {
         console.error('[PosTransactionHistory] failed to load transactions for selected date', error);
         if (isActive && !cachedTransactions) setTransactions([]);
       } finally {
-        if (isActive) setTransactionsLoading(false);
+        if (isActive) {
+          setTransactionsLoading(false);
+          setTransactionsLoadedKey(loadedKey);
+        }
       }
     };
 
