@@ -3145,13 +3145,26 @@ export const PosTransactionHistory = ({
               <ChevronLeft size={18} strokeWidth={3} />
             </button>
 
-            <button
-              type="button"
-              onClick={openPaidDatePicker}
-              className="min-w-[150px] rounded-full bg-white px-4 py-2.5 text-center text-xs font-black text-gray-800 shadow-sm ring-1 ring-gray-100 transition-colors hover:bg-ui-50 hover:text-ui"
-            >
-              {selectedPaidDate ? `${selectedPaidDate}（${paidDateWeekLabel}）` : '日付を選択'}
-            </button>
+            {/* カレンダーはこの箱を基準に開く(relative が無いと画面外に出て見えなかった)。右端寄せ。 */}
+            <div className="relative [&>.ak-picker]:left-auto [&>.ak-picker]:right-0">
+              <button
+                type="button"
+                onClick={openPaidDatePicker}
+                className="min-w-[150px] rounded-full bg-white px-4 py-2.5 text-center text-xs font-black text-gray-800 shadow-sm ring-1 ring-gray-100 transition-colors hover:bg-ui-50 hover:text-ui"
+              >
+                {selectedPaidDate ? `${selectedPaidDate}（${paidDateWeekLabel}）` : '日付を選択'}
+              </button>
+              {paidDatePickerOpen && (
+                <DatePanel
+                  value={selectedPaidDate || ''}
+                  max={todayDateValue}
+                  onPick={setSelectedPaidDate}
+                  onClose={() => setPaidDatePickerOpen(false)}
+                  label="日付を選ぶ"
+                  closeOnOutside
+                />
+              )}
+            </div>
 
             <button
               type="button"
@@ -3175,16 +3188,6 @@ export const PosTransactionHistory = ({
             >
               今日
             </button>
-            {paidDatePickerOpen && (
-              <DatePanel
-                value={selectedPaidDate || ''}
-                max={todayDateValue}
-                onPick={setSelectedPaidDate}
-                onClose={() => setPaidDatePickerOpen(false)}
-                label="日付を選ぶ"
-                closeOnOutside
-              />
-            )}
           </div>
         )}
         {filter === 'unpaid' && (
