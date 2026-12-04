@@ -747,13 +747,26 @@ const handleCloseDay = async (closingCheck = {}) => {
             <ChevronLeft size={20} strokeWidth={3} />
           </button>
 
-          <button
-            type="button"
-            onClick={openDatePicker}
-            className="min-w-[180px] rounded-full bg-white px-6 py-3 text-center text-sm font-black text-gray-900 shadow-sm ring-1 ring-gray-100 transition-colors hover:bg-ui-50 hover:text-ui"
-          >
-            {dateKey}（{dateWeekLabel}）
-          </button>
+          {/* カレンダーはこの箱を基準に開く(relative が無いと画面外に出て見えなかった)。右端寄せ。 */}
+          <div className="relative [&>.ak-picker]:left-auto [&>.ak-picker]:right-0">
+            <button
+              type="button"
+              onClick={openDatePicker}
+              className="min-w-[180px] rounded-full bg-white px-6 py-3 text-center text-sm font-black text-gray-900 shadow-sm ring-1 ring-gray-100 transition-colors hover:bg-ui-50 hover:text-ui"
+            >
+              {dateKey}（{dateWeekLabel}）
+            </button>
+            {datePickerOpen && (
+              <DatePanel
+                value={toDateInputValue(targetDate)}
+                max={todayDateValue}
+                onPick={(value) => handleDateInputChange({ target: { value } })}
+                onClose={() => setDatePickerOpen(false)}
+                label="日計対象日"
+                closeOnOutside
+              />
+            )}
+          </div>
 
           <button
             type="button"
@@ -781,16 +794,6 @@ const handleCloseDay = async (closingCheck = {}) => {
           >
             今日
           </button>
-          {datePickerOpen && (
-            <DatePanel
-              value={toDateInputValue(targetDate)}
-              max={todayDateValue}
-              onPick={(value) => handleDateInputChange({ target: { value } })}
-              onClose={() => setDatePickerOpen(false)}
-              label="日計対象日"
-              closeOnOutside
-            />
-          )}
         </div>
 
         {/* レジ単位ブロック: 対象レジ(テキスト) + このレジの売上 + 締めボタン を同じ枠に。
