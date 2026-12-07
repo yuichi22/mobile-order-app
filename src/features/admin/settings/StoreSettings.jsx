@@ -2223,7 +2223,13 @@ const PosDummyTabbedPage = ({ item, productMaster, storeId, defaultTaxRate = 10,
               type: 'number',
               helpText: '仕入先の標準掛け率と異なる場合だけ入力してください。未設定の場合は仕入先の標準掛け率を使用します。'
             },
-            { id: 'note', label: 'ブランドプロフィール', type: 'textarea', rows: 8 }
+            {
+              id: 'note',
+              label: 'ブランドプロフィール',
+              type: 'textarea',
+              rows: 8,
+              helpText: 'Shopify 同期で、商品ページのブランド説明（メタフィールド my_fields._brand）に入ります。お客様に見えるので、社内向けのメモは書かないでください。空欄なら Shopify 側の内容はそのまま残ります。'
+            }
           ]}
           onSave={productMaster?.saveBrand}
           onDelete={productMaster?.deleteBrand}

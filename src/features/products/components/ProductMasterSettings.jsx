@@ -5706,7 +5706,7 @@ const SimpleDisplayField = ({ label, value, muted = false, helpText = '' }) => (
   </div>
 );
 
-const SimpleTextareaInput = ({ label, value, onChange, rows = 6, disabled = false }) => (
+const SimpleTextareaInput = ({ label, value, onChange, rows = 6, disabled = false, helpText = '' }) => (
   <label className="block">
     <span className="mb-2 block text-[11px] font-black tracking-widest text-gray-500">{label}</span>
     <textarea
@@ -5721,6 +5721,11 @@ const SimpleTextareaInput = ({ label, value, onChange, rows = 6, disabled = fals
           : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300'
       )}
     />
+    {helpText && (
+      <span className="mt-1.5 block text-[11px] font-bold leading-relaxed text-gray-500">
+        {helpText}
+      </span>
+    )}
   </label>
 );
 
@@ -6129,7 +6134,8 @@ const ProductBrandModalSelect = ({
           defaultSalesAreaName: salesArea?.name || ''
         })
       },
-      { id: 'note', label: 'メモ', type: 'textarea', rows: 4 }
+      // note はブランドプロフィール。Shopify 同期で商品ページのブランド説明（my_fields._brand）に入る。
+      { id: 'note', label: 'ブランドプロフィール（Shopify の商品ページに出ます）', type: 'textarea', rows: 4 }
     ]}
     createInitialValue={{ name: '', kana: '', supplierId: '', supplierName: '', defaultSalesAreaId: '', defaultSalesAreaName: '', note: '', isActive: true }}
     getOptionLabel={(option) => option.name || option.id}
@@ -8062,6 +8068,7 @@ export const SimpleMasterPanel = ({
                 value={draft[field.id]}
                 rows={field.rows || 6}
                 disabled={!canEdit}
+                helpText={field.helpText || ''}
                 onChange={(value) => setDraft((current) => ({ ...current, [field.id]: value }))}
               />
             ) : (

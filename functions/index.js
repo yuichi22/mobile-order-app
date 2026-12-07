@@ -3817,11 +3817,12 @@ const buildShopifyProductSetInput = ({ group, products, priceSyncMode = 'taxIncl
     ...(normalizeShopifyText(group.brandName, '') ? { vendor: normalizeShopifyText(group.brandName, '') } : {}),
     ...(normalizeShopifyText(group.categoryGroupName || group.categoryName, '') ? { productType: normalizeShopifyText(group.categoryGroupName || group.categoryName, '') } : {}),
     ...(tags.length > 0 ? { tags } : {}),
-    ...(productMetafields.length > 0 ? { metafields: productMetafields } : {}),
     status: 'DRAFT',
     productOptions,
     variants,
+    // ブランドプロフィールも同じ配列に入れる(別に metafields を書くと後ろの指定で上書きされ、新規作成時に落ちていた)。
     metafields: [
+      ...productMetafields,
       {
         namespace: 'akuto',
         key: 'product_group_id',
