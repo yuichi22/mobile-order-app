@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Archive } from 'lucide-react';
+import { Archive, List } from 'lucide-react';
 
 import { getAuth } from 'firebase/auth';
 
@@ -16,6 +16,7 @@ import {
   zeroNegativeInventory
 } from '../../../inventory/services/stocktakeDataService';
 import { pushInventoryToShopify } from '../../../store/services/storeDataService';
+import StocktakeItemListModal from './StocktakeItemListModal';
 
 const formatDateTimeText = (value) => {
   if (!value) return '-';
@@ -92,6 +93,7 @@ const StockTakingPanel = ({ storeId }) => {
   const [valuation, setValuation] = useState(null);
   const [valuationLoading, setValuationLoading] = useState(false);
   const [valuationError, setValuationError] = useState('');
+  const [listKind, setListKind] = useState(null);
 
   useEffect(() => {
     if (!storeId) return undefined;
@@ -313,19 +315,33 @@ const StockTakingPanel = ({ storeId }) => {
             ) : null}
 
             <div className="mt-4 grid grid-cols-3 gap-3 text-center">
-              <div className="rounded-2xl bg-gray-50 p-4">
-                <p className="text-2xl font-black text-gray-900">{warehouseCountedCount}</p>
-                <p className="mt-1 text-xs font-bold text-gray-500">倉庫カウント済み</p>
-              </div>
-              <div className="rounded-2xl bg-gray-50 p-4">
-                <p className="text-2xl font-black text-gray-900">{storefrontCountedCount}</p>
-                <p className="mt-1 text-xs font-bold text-gray-500">店頭確定済み</p>
-              </div>
-              <div className="rounded-2xl bg-ui-50 p-4">
-                <p className="text-2xl font-black text-ui">{recountCount}</p>
-                <p className="mt-1 text-xs font-bold text-ui">数え直し対象</p>
-              </div>
+              {[
+                { kind: 'warehouse', count: warehouseCountedCount, label: '倉庫カウント済み', box: 'bg-gray-50 hover:bg-gray-100', numCls: 'text-gray-900', labelCls: 'text-gray-500' },
+                { kind: 'storefront', count: storefrontCountedCount, label: '店頭確定済み', box: 'bg-gray-50 hover:bg-gray-100', numCls: 'text-gray-900', labelCls: 'text-gray-500' },
+                { kind: 'recount', count: recountCount, label: '数え直し対象', box: 'bg-ui-50 hover:brightness-[0.97]', numCls: 'text-ui', labelCls: 'text-ui' }
+              ].map((card) => (
+                <button
+                  key={card.kind}
+                  type="button"
+                  onClick={() => setListKind(card.kind)}
+                  title={`${card.label}の一覧`}
+                  className={`relative rounded-2xl p-4 transition ${card.box}`}
+                >
+                  <List size={16} className={`absolute right-3 top-3 opacity-50 ${card.labelCls}`} aria-hidden="true" />
+                  <p className={`text-2xl font-black ${card.numCls}`}>{card.count}</p>
+                  <p className={`mt-1 text-xs font-bold ${card.labelCls}`}>{card.label}</p>
+                </button>
+              ))}
             </div>
+
+            {listKind ? (
+              <StocktakeItemListModal
+                kind={listKind}
+                items={displayItems}
+                storeId={storeId}
+                onClose={() => setListKind(null)}
+              />
+            ) : null}
 
             {finalizeError ? (
               <p className="mt-4 text-sm font-bold text-red-500">{finalizeError}</p>
