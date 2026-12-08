@@ -6,6 +6,8 @@
 //   入庫ごとに receivePosStockIn へ。単価は入庫ロット原価(costLayers、無ければ今の原価連鎖)の税抜
 // - 仕入先(stores/{id}/suppliers)が書き換わったら receivePosSupplier へ。資金繰り側が取引先へ取り込む
 //   （支払いサイト paymentTerms から支払条件を読む）
+// - 売り場マスタ（productSalesAreas）とブランド（brands）の一覧は、毎時 syncDailySalesToCashflow のついでに receivePosCatalog へ
+//   （資金繰りの「仕入れ予算」の売り場・ブランドの元。2026-12-08）。変わっていなければ資金繰り側は書かない
 // - 決済手段別の日次売上は、毎時 syncDailySalesToCashflow が今日と昨日の分を receivePosDailySales へ（入金予定のもと）。
 //   日計の入金内訳と同じ数え方（payments[] があればその内訳、無ければ支払方法×合計。返品・取消の払戻のマイナスを含む）
 // - 送り先: CASHFLOW_FUNCTIONS_URL（資金繰りの Functions の URL の共通部分。末尾に関数名を付ける）。未設定なら何もしない
@@ -242,6 +244,38 @@ async function sendDailySales(storeId, from, to) {
   return { days: days.length, linked };
 }
 
+// 売り場マスタとブランドの一覧（資金繰りの仕入れ予算の行になる）。名前の無いものは送らない
+export async function catalogFor(storeId) {
+  const [areas, brands] = await Promise.all([
+    db.collection(`stores/${storeId}/productSalesAreas`).get(),
+    db.collection(`stores/${storeId}/brands`).get(),
+  ]);
+  return {
+    areas: areas.docs
+      .map((d) => ({
+        id: d.id,
+        name: str(d.data().name),
+        sortOrder: num(d.data().sortOrder),
+        archived: d.data().isArchived === true || d.data().isActive === false,
+      }))
+      .filter((a) => a.name),
+    brands: brands.docs
+      .map((d) => ({
+        id: d.id,
+        name: str(d.data().name),
+        supplierId: str(d.data().supplierId),
+        areaId: str(d.data().defaultSalesAreaId),
+        archived: d.data().isArchived === true || d.data().isActive === false,
+      }))
+      .filter((b) => b.name),
+  };
+}
+
+async function sendCatalog(storeId) {
+  const c = await catalogFor(storeId);
+  return postToCashflow("receivePosCatalog", { storeId, areas: c.areas.slice(0, 200), brands: c.brands.slice(0, 2000) });
+}
+
 // 毎時: 全店舗の今日と昨日の売上を送る（昨日の分は日付をまたいだ取消・遅れた会計の取り込み）
 export const syncDailySalesToCashflow = onSchedule(
   { region: REGION, schedule: "every 60 minutes", timeZone: "Asia/Tokyo", timeoutSeconds: 300 },
@@ -252,7 +286,9 @@ export const syncDailySalesToCashflow = onSchedule(
     const stores = await db.collection("stores").select().get();
     for (const s of stores.docs) {
       try {
-        await sendDailySales(s.id, yesterday, today);
+        const r = await sendDailySales(s.id, yesterday, today);
+        // 資金繰りにつないだ店だけ、売り場・ブランドの一覧も送る
+        if (r.linked) await sendCatalog(s.id);
       } catch (e) {
         console.error("[syncDailySalesToCashflow] 送信失敗", s.id, e);
       }
@@ -320,7 +356,7 @@ export const syncSupplierToCashflow = onDocumentWritten(
 
 // 手動の再送（つないだ直後の取り込みや、送り損ねの回復用）。資金繰りと同じ Bearer で保護。
 // body: { storeId, since: 'YYYY-MM-DD' }  その店の仕入先をすべてと、since 以降に作った発注書・発注書なしの入庫、
-//   since から今日までの日次売上を送り直す。only: "sales" を付けると日次売上だけ
+//   since から今日までの日次売上、売り場・ブランドの一覧を送り直す。only: "sales" を付けると日次売上だけ、"catalog" なら売り場・ブランドだけ
 export const resyncToCashflow = onRequest({ region: REGION, timeoutSeconds: 540 }, async (req, res) => {
   const secret = str(process.env.CORE_SALES_SECRET);
   const authz = req.get("authorization") || "";
@@ -340,6 +376,15 @@ export const resyncToCashflow = onRequest({ region: REGION, timeoutSeconds: 540 
     try {
       const r = await sendDailySales(storeId, since, jstDate(new Date()));
       res.json({ ok: true, linked: r.linked, salesDaysSent: r.days });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: String(e?.message || e) });
+    }
+    return;
+  }
+  if (str(req.body?.only) === "catalog") {
+    try {
+      const r = await sendCatalog(storeId);
+      res.json({ ok: true, ...r });
     } catch (e) {
       res.status(500).json({ ok: false, error: String(e?.message || e) });
     }
@@ -388,6 +433,11 @@ export const resyncToCashflow = onRequest({ region: REGION, timeoutSeconds: 540 
     salesDaysSent = (await sendDailySales(storeId, since, jstDate(new Date()))).days;
   } catch (e) {
     failed.push({ sales: since, error: String(e?.message || e) });
+  }
+  try {
+    await sendCatalog(storeId);
+  } catch (e) {
+    failed.push({ catalog: true, error: String(e?.message || e) });
   }
   res.json({ ok: failed.length === 0, suppliersSent, sent, stockInsSent, salesDaysSent, failed });
 });
