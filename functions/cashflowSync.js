@@ -22,6 +22,7 @@ import { onSchedule } from "firebase-functions/v2/scheduler";
 import { getApps, initializeApp } from "firebase-admin/app";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { resolveCurrentUnitCost } from "./costLayers.js";
+import { monthRange, summarizeStockIns } from "./stockInMonths.js";
 
 const REGION = "asia-northeast1";
 const DB_ID = "main";
@@ -276,6 +277,65 @@ async function sendCatalog(storeId) {
   return postToCashflow("receivePosCatalog", { storeId, areas: c.areas.slice(0, 200), brands: c.brands.slice(0, 2000) });
 }
 
+// 入庫を月 × 売り場 × ブランドの仕入れ額(税抜)にまとめる（資金繰りの仕入れ予算の表で「入庫」として出す）。
+// 発注入庫も発注書なしの入庫も数える。from / to は 'YYYY-MM'（両端を含む）
+export async function stockInMonthsFor(storeId, fromMonth, toMonth) {
+  const storeRef = db.collection("stores").doc(storeId);
+  const start = new Date(`${fromMonth}-01T00:00:00+09:00`);
+  const [ty, tm] = toMonth.split("-").map(Number);
+  const end = new Date(`${tm === 12 ? ty + 1 : ty}-${String(tm === 12 ? 1 : tm + 1).padStart(2, "0")}-01T00:00:00+09:00`);
+  const [snap, brands, suppliers, areas] = await Promise.all([
+    storeRef.collection("stockIns").where("createdAt", ">=", start).where("createdAt", "<", end).get(),
+    storeRef.collection("brands").get(),
+    storeRef.collection("suppliers").get(),
+    storeRef.collection("productSalesAreas").get(),
+  ]);
+  const stockIns = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .filter((s) => (s.type === "stock_in" || s.type === undefined) && s.status !== "canceled")
+    .map((s) => ({
+      id: s.id,
+      productId: str(s.productId).replace(/^product:/, ""),
+      quantity: num(s.quantity),
+      month: (toJstDate(s.createdAt) || "").slice(0, 7),
+    }))
+    .filter((s) => s.productId && s.month);
+  // 商品と入庫ロットはまとめて読む（getAll は 1 回 300 件まで）
+  const getAllMap = async (refs) => {
+    const out = new Map();
+    for (let i = 0; i < refs.length; i += 300) {
+      const docs = await db.getAll(...refs.slice(i, i + 300));
+      for (const d of docs) if (d.exists) out.set(d.id, d.data());
+    }
+    return out;
+  };
+  const productIds = [...new Set(stockIns.map((s) => s.productId))];
+  const products = await getAllMap(productIds.map((id) => storeRef.collection("products").doc(id)));
+  const layers = await getAllMap(
+    stockIns.map((s) => storeRef.collection("products").doc(s.productId).collection("costLayers").doc(s.id)),
+  );
+  const toMap = (q) => new Map(q.docs.map((d) => [d.id, d.data()]));
+  const summary = summarizeStockIns(stockIns, {
+    products,
+    layers,
+    brands: toMap(brands),
+    suppliers: toMap(suppliers),
+    areas: toMap(areas),
+  });
+  // 入庫の無い月も「0件」として送る（取り消しで空になった月を資金繰り側で消すため）
+  return monthRange(fromMonth, toMonth).map(
+    (month) => summary.find((m) => m.month === month) || { month, count: 0, unknownCount: 0, unknownQty: 0, rows: [] },
+  );
+}
+
+async function sendStockInMonths(storeId, fromMonth, toMonth) {
+  const months = await stockInMonthsFor(storeId, fromMonth, toMonth);
+  for (let i = 0; i < months.length; i += 6) {
+    await postToCashflow("receivePosStockInMonths", { storeId, months: months.slice(i, i + 6) });
+  }
+  return { months: months.length };
+}
+
 // 毎時: 全店舗の今日と昨日の売上を送る（昨日の分は日付をまたいだ取消・遅れた会計の取り込み）
 export const syncDailySalesToCashflow = onSchedule(
   { region: REGION, schedule: "every 60 minutes", timeZone: "Asia/Tokyo", timeoutSeconds: 300 },
@@ -288,7 +348,11 @@ export const syncDailySalesToCashflow = onSchedule(
       try {
         const r = await sendDailySales(s.id, yesterday, today);
         // 資金繰りにつないだ店だけ、売り場・ブランドの一覧も送る
-        if (r.linked) await sendCatalog(s.id);
+        if (r.linked) {
+          await sendCatalog(s.id);
+          // 入庫は今月（月初は先月も）の分を作り直して送る
+          await sendStockInMonths(s.id, yesterday.slice(0, 7), today.slice(0, 7));
+        }
       } catch (e) {
         console.error("[syncDailySalesToCashflow] 送信失敗", s.id, e);
       }
@@ -356,7 +420,8 @@ export const syncSupplierToCashflow = onDocumentWritten(
 
 // 手動の再送（つないだ直後の取り込みや、送り損ねの回復用）。資金繰りと同じ Bearer で保護。
 // body: { storeId, since: 'YYYY-MM-DD' }  その店の仕入先をすべてと、since 以降に作った発注書・発注書なしの入庫、
-//   since から今日までの日次売上、売り場・ブランドの一覧を送り直す。only: "sales" を付けると日次売上だけ、"catalog" なら売り場・ブランドだけ
+//   since から今日までの日次売上、売り場・ブランドの一覧を送り直す。only: "sales" を付けると日次売上だけ、"catalog" なら売り場・ブランドだけ、
+//   "stockins" なら since の月から今月までの入庫の月別集計（仕入れ予算の表の「入庫」）だけ
 export const resyncToCashflow = onRequest({ region: REGION, timeoutSeconds: 540 }, async (req, res) => {
   const secret = str(process.env.CORE_SALES_SECRET);
   const authz = req.get("authorization") || "";
@@ -376,6 +441,15 @@ export const resyncToCashflow = onRequest({ region: REGION, timeoutSeconds: 540 
     try {
       const r = await sendDailySales(storeId, since, jstDate(new Date()));
       res.json({ ok: true, linked: r.linked, salesDaysSent: r.days });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: String(e?.message || e) });
+    }
+    return;
+  }
+  if (str(req.body?.only) === "stockins") {
+    try {
+      const r = await sendStockInMonths(storeId, since.slice(0, 7), jstDate(new Date()).slice(0, 7));
+      res.json({ ok: true, ...r });
     } catch (e) {
       res.status(500).json({ ok: false, error: String(e?.message || e) });
     }
@@ -438,6 +512,11 @@ export const resyncToCashflow = onRequest({ region: REGION, timeoutSeconds: 540 
     await sendCatalog(storeId);
   } catch (e) {
     failed.push({ catalog: true, error: String(e?.message || e) });
+  }
+  try {
+    await sendStockInMonths(storeId, since.slice(0, 7), jstDate(new Date()).slice(0, 7));
+  } catch (e) {
+    failed.push({ stockInMonths: true, error: String(e?.message || e) });
   }
   res.json({ ok: failed.length === 0, suppliersSent, sent, stockInsSent, salesDaysSent, failed });
 });
