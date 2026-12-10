@@ -6,6 +6,7 @@ import {
   buildMasterCsvPreview,
   parseMasterCsvText
 } from '../utils/masterCsvImport';
+import { readCsvFileText } from '../../../shared/utils/csvFileText';
 
 const IMPORT_LABELS = {
   suppliers: {
@@ -329,7 +330,7 @@ const MasterCsvImportPanel = ({
     if (!file) return;
 
     try {
-      const csvText = await file.text();
+      const { text: csvText } = await readCsvFileText(file);
       const parsedRows = parseMasterCsvText(csvText);
       const parsedHeaders = parsedRows[0] || [];
       const nextMappingDraft = buildMasterCsvMappingDraft(type, parsedHeaders);

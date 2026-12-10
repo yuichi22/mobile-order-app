@@ -10,6 +10,7 @@ import {
   parseProductCsvText
 } from '../utils/productCsvImport';
 import { auth, db, storage } from '../../../shared/api/firebase/client';
+import { readCsvFileText, toUtf8CsvFile } from '../../../shared/utils/csvFileText';
 
 const PRODUCT_CSV_IMPORT_PROCESSING_MODE = 'function';
 const PRODUCT_CSV_IMPORT_EXECUTE_PRODUCT_WRITES = true;
@@ -705,7 +706,8 @@ const ProductCsvImportPanel = ({
     if (!file) return;
 
     try {
-      const csvText = await file.text();
+      const { text: csvText, encoding } = await readCsvFileText(file);
+      setSelectedFile(toUtf8CsvFile(file, csvText, encoding));
       const parsedRows = parseProductCsvText(csvText);
       const parsedHeaders = parsedRows[0] || [];
       const nextMappingDraft = buildProductCsvMappingDraft(parsedHeaders);
