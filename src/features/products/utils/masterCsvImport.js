@@ -82,6 +82,7 @@ const MASTER_CSV_HEADER_ALIASES = {
       'Product Category'
     ],
     smaregiCategoryId: [
+      '部門ID',
       '部門コード',
       'カテゴリーID',
       'カテゴリーコード',
