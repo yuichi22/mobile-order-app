@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { CheckCircle } from 'lucide-react';
+import { CheckCircle, VolumeX } from 'lucide-react';
 
 import { useAuth } from '../../app/providers/useAuth';
 import LoadingSpinner from '../../shared/components/feedback/LoadingSpinner';
@@ -15,6 +15,21 @@ import { buildPendingItemSummary, getActiveKitchenItems, isCancelledKitchenItem,
 
 
 const ALERT_SOUND_URL = '/order-alert.mp3';
+
+// ⚠ ブラウザは「画面を開いてから一度も触れていない」ページの音を止める（自動再生の制限）。
+//   キッチンモニターは開きっぱなしで、更新後の自動読み込み直しなどでこの状態に戻ると
+//   以後の注文で音が鳴らないまま気づけない。読み込み直後にまだ触れていないかを
+//   userActivation で見て、止められていれば帯を出し、どこかに触れた時点で鳴る状態に戻す。
+const isPageUntouched = () => {
+  try {
+    const activation = window.navigator?.userActivation;
+    return activation ? !activation.hasBeenActive : false;
+  } catch {
+    return false;
+  }
+};
+
+const isAutoplayBlockedError = (error) => error?.name === 'NotAllowedError';
 
 const AlignedHistory = ({ size, strokeWidth }) => (
   <svg
@@ -92,6 +107,7 @@ const KitchenApp = ({ storeId, onBack, onSwitchToRegister, onSwitchToServe, onSw
   });
 
   const audioRef = useRef(new Audio(ALERT_SOUND_URL));
+  const [isAudioBlocked, setIsAudioBlocked] = useState(isPageUntouched);
   const prevOrderIds = useRef(new Set());
   const isInitialSyncDone = useRef(false);
   const isReadyToPlay = useRef(false);
@@ -130,10 +146,44 @@ const KitchenApp = ({ storeId, onBack, onSwitchToRegister, onSwitchToServe, onSw
     audioRef.current.currentTime = 0;
     audioRef.current.volume = alertVolume;
 
-    audioRef.current.play().catch(() => {
-      // ブラウザ側の自動再生制限などで鳴らない場合は無視
-    });
+    audioRef.current.play()
+      .then(() => setIsAudioBlocked(false))
+      .catch((error) => {
+        if (isAutoplayBlockedError(error)) setIsAudioBlocked(true);
+      });
   };
+
+  // 画面のどこかに触れた瞬間に、音を出さずに一度再生して止める。
+  // ⚠ iPad/iPhone はタップの中で play() を呼んだ音声だけが以後も鳴らせるため、触れるだけでは足りない。
+  useEffect(() => {
+    if (!isAudioBlocked) return undefined;
+
+    const unlock = () => {
+      const audio = audioRef.current;
+      if (!audio) return;
+
+      audio.muted = true;
+      audio.play()
+        .then(() => {
+          audio.pause();
+          audio.currentTime = 0;
+          setIsAudioBlocked(false);
+        })
+        .catch(() => {
+          // まだ止められている。帯は出したままにする
+        })
+        .finally(() => {
+          audio.muted = false;
+        });
+    };
+
+    document.addEventListener('pointerdown', unlock, true);
+    document.addEventListener('keydown', unlock, true);
+    return () => {
+      document.removeEventListener('pointerdown', unlock, true);
+      document.removeEventListener('keydown', unlock, true);
+    };
+  }, [isAudioBlocked]);
 
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date().getTime()), 1000);
@@ -707,9 +757,12 @@ const KitchenApp = ({ storeId, onBack, onSwitchToRegister, onSwitchToServe, onSw
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
       audioRef.current.volume = alertVolume;
-      audioRef.current.play().catch(() => {
-        // ユーザー操作前の再生失敗は無視する。
-      });
+      audioRef.current.play()
+        .then(() => setIsAudioBlocked(false))
+        .catch((error) => {
+          // 自動再生の制限で止められたら帯を出して、触れてもらう
+          if (isAutoplayBlockedError(error)) setIsAudioBlocked(true);
+        });
 
       newOrderIds.forEach((id) => prevOrderIds.current.add(id));
     }
@@ -745,6 +798,17 @@ const KitchenApp = ({ storeId, onBack, onSwitchToRegister, onSwitchToServe, onSw
         logoUrl={storeSettings?.customerLogoUrl}
         storeName={storeSettings?.name}
       />
+
+      {isSoundEnabled && isAudioBlocked && (
+        <button
+          type="button"
+          onClick={playAlertPreview}
+          className="flex min-h-[56px] w-full shrink-0 items-center justify-center gap-3 bg-amber-50 px-6 py-3 text-base font-black text-amber-900"
+        >
+          <VolumeX size={22} strokeWidth={1.5} />
+          通知音が止まっています。ここをタップすると、注文が入った時に鳴るようになります
+        </button>
+      )}
 
       <div
         className={`flex min-h-0 flex-grow overflow-hidden ${
