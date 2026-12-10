@@ -6994,6 +6994,50 @@ export const SimpleMasterPanel = ({
       }
     }
 
+    // カテゴリーグループ・カテゴリーは、売場タブと同じように直下の子（カテゴリー / サブカテゴリー）をバッジで並べる。
+    if (label === 'カテゴリーグループ' || label === 'カテゴリー') {
+      const isGroup = label === 'カテゴリーグループ';
+      const children = isGroup
+        ? (productCategories || []).filter((category) => (
+          String(category.groupId || category.categoryGroupId || '').trim() === item.id
+        ))
+        : (productSubCategories || []).filter((subCategory) => (
+          String(subCategory.categoryId || '').trim() === item.id
+        ));
+      const childNames = [...new Set(children
+        .slice()
+        .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0))
+        .map((child) => String(child.name || '').trim())
+        .filter(Boolean))];
+      const parentGroupName = isGroup
+        ? ''
+        : (item.groupName || productCategoryGroups.find((group) => group.id === item.groupId)?.name || '');
+      const taxLabel = item.taxRateType !== undefined ? `税率: ${formatMasterTaxRateLabel(item, defaultTaxRate)}` : '';
+      const headline = [parentGroupName, taxLabel].filter(Boolean).join(' / ');
+
+      return (
+        <div className="mt-1 space-y-2">
+          {headline && (
+            <div className="line-clamp-2 text-xs font-bold leading-relaxed text-gray-500">{headline}</div>
+          )}
+          {childNames.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {childNames.map((name) => (
+                <span
+                  key={name}
+                  className="inline-flex items-center rounded-full border border-gray-200 bg-gray-50 px-2.5 py-1 text-[11px] font-black text-gray-600"
+                >
+                  {name}
+                </span>
+              ))}
+            </div>
+          ) : isGroup ? (
+            <div className="text-xs font-bold text-ui">カテゴリー未登録</div>
+          ) : null}
+        </div>
+      );
+    }
+
     if (label === 'サブカテゴリー') {
       const parentCategory = productCategories.find((category) => category.id === item.categoryId) || null;
       const categoryName = parentCategory?.name || String(item.categoryName || '').trim();
