@@ -12,6 +12,8 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Eye,
+  EyeOff,
   Factory,
   FolderTree,
   Info,
@@ -901,6 +903,13 @@ const formatMasterTaxRateLabel = (item = {}, defaultTaxRate = 10) => {
 };
 
 const classNames = (...values) => values.filter(Boolean).join(' ');
+// マスターの選択肢を並び順（sortOrder）→名前順に並べる
+const sortMasterOptions = (items = []) => [...items].sort((a, b) => {
+  const aSort = Number.isFinite(Number(a?.sortOrder)) ? Number(a.sortOrder) : 999999;
+  const bSort = Number.isFinite(Number(b?.sortOrder)) ? Number(b.sortOrder) : 999999;
+  if (aSort !== bSort) return aSort - bSort;
+  return String(a?.name || '').localeCompare(String(b?.name || ''), 'ja');
+});
 
 const TableTextInput = forwardRef(({ value, onChange, type = 'text', className = '', placeholder = '', onKeyDown, onFocus, onCompositionStart, inputMode, leftButton }, ref) => {
   const inputEl = (
@@ -6303,20 +6312,23 @@ const ProductClassificationControl = forwardRef(({
     ? productCategoryGroups.filter((group) => allowedGroupNames.includes(String(group.name || '').trim()))
     : productCategoryGroups;
 
+  // 非表示（isActive:false）は選択肢に出さない。ただし今選ばれているものは残す【12-10】
   const categoryOptions = selectedGroup
-    ? productCategories.filter((category) => (
-      category.groupId === selectedGroup.id
+    ? sortMasterOptions(productCategories.filter((category) => (
+      (category.isActive !== false || category.id === activeValue?.categoryId)
+      && (category.groupId === selectedGroup.id
       || category.categoryGroupId === selectedGroup.id
       || category.groupName === selectedGroup.name
-      || category.categoryGroupName === selectedGroup.name
-    ))
+      || category.categoryGroupName === selectedGroup.name)
+    )))
     : [];
 
   const subCategoryOptions = selectedCategory
-    ? productSubCategories.filter((subCategory) => (
-      subCategory.categoryId === selectedCategory.id
-      || subCategory.categoryName === selectedCategory.name
-    ))
+    ? sortMasterOptions(productSubCategories.filter((subCategory) => (
+      (subCategory.isActive !== false || subCategory.id === activeValue?.subCategoryId)
+      && (subCategory.categoryId === selectedCategory.id
+      || subCategory.categoryName === selectedCategory.name)
+    )))
     : [];
 
   const breadcrumb = buildClassificationBreadcrumb(activeValue, productCategoryGroups, productCategories);
@@ -7004,11 +7016,19 @@ export const SimpleMasterPanel = ({
         : (productSubCategories || []).filter((subCategory) => (
           String(subCategory.categoryId || '').trim() === item.id
         ));
-      const childNames = [...new Set(children
+      // 非表示（isActive:false）の子は薄く・取り消し線で出す
+      const childEntries = [];
+      const seenChildNames = new Set();
+      children
         .slice()
         .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0))
-        .map((child) => String(child.name || '').trim())
-        .filter(Boolean))];
+        .forEach((child) => {
+          const name = String(child.name || '').trim();
+          if (!name || seenChildNames.has(name)) return;
+          seenChildNames.add(name);
+          childEntries.push({ name, hidden: child.isActive === false });
+        });
+      const childNames = childEntries.map((entry) => entry.name);
       const parentGroupName = isGroup
         ? ''
         : (item.groupName || productCategoryGroups.find((group) => group.id === item.groupId)?.name || '');
@@ -7022,10 +7042,14 @@ export const SimpleMasterPanel = ({
           )}
           {childNames.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
-              {childNames.map((name) => (
+              {childEntries.map(({ name, hidden }) => (
                 <span
                   key={name}
-                  className="inline-flex items-center rounded-full border border-gray-200 bg-gray-50 px-2.5 py-1 text-[11px] font-black text-gray-600"
+                  className={classNames(
+                    'inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-black',
+                    hidden ? 'border-dashed border-gray-300 bg-white text-gray-400 line-through' : 'border-gray-200 bg-gray-50 text-gray-600'
+                  )}
+                  title={hidden ? '非表示' : undefined}
                 >
                   {name}
                 </span>
@@ -7258,6 +7282,77 @@ export const SimpleMasterPanel = ({
       console.error('[child unlink] failed', error);
       alert(`外す処理に失敗しました: ${error?.message || error}`);
     }
+  };
+
+  // 含まれるカテゴリー / サブカテゴリーの並び順（▲▼）と表示・非表示。押したらすぐ保存する【12-10】
+  // 並び順は子の sortOrder を 10, 20, 30… に振り直す。非表示は isActive:false（商品の分類選択・レジの部門打ちに出さない）。
+  const [childBusy, setChildBusy] = useState(false);
+
+  const handleMoveChild = async (children, index, direction) => {
+    if (!onSaveChildItem || childBusy) return;
+    const targetIndex = index + direction;
+    if (index < 0 || targetIndex < 0 || targetIndex >= children.length) return;
+    const reordered = [...children];
+    const [moved] = reordered.splice(index, 1);
+    reordered.splice(targetIndex, 0, moved);
+    setChildBusy(true);
+    try {
+      for (let i = 0; i < reordered.length; i += 1) {
+        const child = reordered[i];
+        const nextSortOrder = (i + 1) * 10;
+        if (!child?.id || Number(child.sortOrder) === nextSortOrder) continue;
+        await onSaveChildItem({ ...child, sortOrder: nextSortOrder });
+      }
+      onSaved?.();
+    } catch (error) {
+      console.error('[child move] failed', error);
+      alert(`並び替えに失敗しました: ${error?.message || error}`);
+    } finally {
+      setChildBusy(false);
+    }
+  };
+
+  const handleToggleChildActive = async (child) => {
+    if (!onSaveChildItem || childBusy || !child?.id) return;
+    setChildBusy(true);
+    try {
+      await onSaveChildItem({ ...child, isActive: child.isActive === false });
+      onSaved?.();
+    } catch (error) {
+      console.error('[child visibility] failed', error);
+      alert(`表示の切り替えに失敗しました: ${error?.message || error}`);
+    } finally {
+      setChildBusy(false);
+    }
+  };
+
+  const renderChildRowControls = (children, index, child) => {
+    if (!canEdit || !onSaveChildItem || !child?.id) return null;
+    const hidden = child.isActive === false;
+    const arrowClass = 'flex h-7 w-7 items-center justify-center rounded-full text-gray-400 transition hover:bg-gray-100 hover:text-gray-700 disabled:opacity-30 disabled:hover:bg-transparent';
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => handleToggleChildActive(child)}
+          disabled={childBusy}
+          className={classNames(
+            'inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-black transition',
+            hidden ? 'bg-gray-200 text-gray-600 hover:bg-gray-300' : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+          )}
+          title={hidden ? '表示に戻す' : '非表示にする（商品の分類選択・レジの部門打ちに出さない）'}
+        >
+          {hidden ? <EyeOff size={13} strokeWidth={2.6} /> : <Eye size={13} strokeWidth={2.6} />}
+          {hidden ? '非表示' : '表示'}
+        </button>
+        <button type="button" onClick={() => handleMoveChild(children, index, -1)} disabled={childBusy || index === 0} className={arrowClass} title="上へ" aria-label={`${child.name}を上へ`}>
+          <ArrowUp size={14} strokeWidth={2.6} />
+        </button>
+        <button type="button" onClick={() => handleMoveChild(children, index, 1)} disabled={childBusy || index === children.length - 1} className={arrowClass} title="下へ" aria-label={`${child.name}を下へ`}>
+          <ArrowDown size={14} strokeWidth={2.6} />
+        </button>
+      </>
+    );
   };
 
   const renderChildAddControl = () => {
@@ -8134,7 +8229,7 @@ export const SimpleMasterPanel = ({
                 <div>
                   <div className="text-xs font-black text-gray-500">含まれるカテゴリー</div>
                   <div className="mt-0.5 text-[11px] font-bold text-gray-500">
-                    このグループ配下のカテゴリーとサブカテゴリーを確認できます。
+                    ▲▼で並び順、「表示」で非表示を切り替えられます（押すとすぐ保存）。
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -8147,19 +8242,24 @@ export const SimpleMasterPanel = ({
 
               {getChildCategoriesForDraft().length > 0 ? (
                 <div className="mt-3 space-y-2.5">
-                  {getChildCategoriesForDraft().map((category) => {
+                  {getChildCategoriesForDraft().map((category, categoryIndex, childCategories) => {
                     const childSubCategories = getSubCategoriesForCategory(category);
+                    const categoryHidden = category.isActive === false;
 
                     return (
                       <div
                         key={category.id || category.name}
-                        className="rounded-2xl border border-gray-200 bg-white px-3 py-3"
+                        className={classNames(
+                          'rounded-2xl border px-3 py-3',
+                          categoryHidden ? 'border-dashed border-gray-300 bg-gray-50' : 'border-gray-200 bg-white'
+                        )}
                       >
                         <div className="flex items-center justify-between gap-3">
-                          <div className="text-sm font-black text-gray-700">
+                          <div className={classNames('text-sm font-black', categoryHidden ? 'text-gray-400' : 'text-gray-700')}>
                             {category.name}
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1.5">
+                            {renderChildRowControls(childCategories, categoryIndex, category)}
                             <span className="rounded-full bg-gray-50 px-2 py-0.5 text-[10px] font-black text-gray-500">
                               {childSubCategories.length}件
                             </span>
@@ -8211,7 +8311,7 @@ export const SimpleMasterPanel = ({
                 <div>
                   <div className="text-xs font-black text-gray-500">含まれるサブカテゴリー</div>
                   <div className="mt-0.5 text-[11px] font-bold text-gray-500">
-                    このカテゴリー配下のサブカテゴリーを確認できます。
+                    ▲▼で並び順、「表示」で非表示を切り替えられます（押すとすぐ保存）。
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -8223,26 +8323,37 @@ export const SimpleMasterPanel = ({
               </div>
 
               {getChildSubCategoriesForDraft().length > 0 ? (
-                <div className="mt-3 flex flex-wrap gap-1.5">
-                  {getChildSubCategoriesForDraft().map((subCategory) => (
-                    <span
-                      key={subCategory.id || subCategory.name}
-                      className="inline-flex items-center gap-1 rounded-full border border-gray-200 bg-white py-1 pl-2.5 pr-1 text-[11px] font-black text-gray-600"
-                    >
-                      {subCategory.name}
-                      {canEdit && subCategory.id && (
-                        <button
-                          type="button"
-                          onClick={() => handleUnlinkChild(subCategory)}
-                          className="flex h-5 w-5 items-center justify-center rounded-full text-gray-300 transition hover:bg-red-50 hover:text-red-500"
-                          title="このカテゴリーから外す"
-                          aria-label={`${subCategory.name}をカテゴリーから外す`}
-                        >
-                          <X size={12} strokeWidth={3} />
-                        </button>
-                      )}
-                    </span>
-                  ))}
+                <div className="mt-3 space-y-2">
+                  {getChildSubCategoriesForDraft().map((subCategory, subIndex, childSubs) => {
+                    const subHidden = subCategory.isActive === false;
+                    return (
+                      <div
+                        key={subCategory.id || subCategory.name}
+                        className={classNames(
+                          'flex items-center justify-between gap-3 rounded-2xl border px-3 py-2',
+                          subHidden ? 'border-dashed border-gray-300 bg-gray-50' : 'border-gray-200 bg-white'
+                        )}
+                      >
+                        <div className={classNames('text-sm font-black', subHidden ? 'text-gray-400' : 'text-gray-700')}>
+                          {subCategory.name}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {renderChildRowControls(childSubs, subIndex, subCategory)}
+                          {canEdit && subCategory.id && (
+                            <button
+                              type="button"
+                              onClick={() => handleUnlinkChild(subCategory)}
+                              className="flex h-6 w-6 items-center justify-center rounded-full text-gray-300 transition hover:bg-red-50 hover:text-red-500"
+                              title="このカテゴリーから外す"
+                              aria-label={`${subCategory.name}をカテゴリーから外す`}
+                            >
+                              <X size={14} strokeWidth={3} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="mt-3 rounded-xl border border-dashed border-gray-200 bg-white px-3 py-2 text-xs font-bold text-gray-500">
