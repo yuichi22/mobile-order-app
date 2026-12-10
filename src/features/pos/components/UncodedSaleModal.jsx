@@ -58,11 +58,18 @@ const UncodedSaleModal = ({
   const categoryOptions = useMemo(() => (
     selectedGroup
       ? productCategories.filter((category) => (
-        category.groupId === selectedGroup.id
+        // 非表示（isActive:false）のカテゴリーはレジの部門打ちに出さない【12-10】
+        category.isActive !== false
+        && (category.groupId === selectedGroup.id
         || category.categoryGroupId === selectedGroup.id
         || category.groupName === selectedGroup.name
-        || category.categoryGroupName === selectedGroup.name
-      ))
+        || category.categoryGroupName === selectedGroup.name)
+      )).sort((a, b) => {
+        const aSort = Number.isFinite(Number(a.sortOrder)) ? Number(a.sortOrder) : 999999;
+        const bSort = Number.isFinite(Number(b.sortOrder)) ? Number(b.sortOrder) : 999999;
+        if (aSort !== bSort) return aSort - bSort;
+        return String(a.name || '').localeCompare(String(b.name || ''), 'ja');
+      })
       : []
   ), [productCategories, selectedGroup]);
 
