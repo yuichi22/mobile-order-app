@@ -6705,7 +6705,12 @@ export const SimpleMasterPanel = ({
     setFormOpen(true);
   };
 
+  // 含まれるカテゴリー / サブカテゴリーの並び順・表示の変更（保存ボタンでまとめて保存）【12-11】
+  // { [子のid]: { sortOrder?, isActive? } }
+  const [childEdits, setChildEdits] = useState({});
+
   const reset = () => {
+    setChildEdits({});
     setEditingId('');
     setDraft({ ...blank });
     setSelectedSnapshot(null);
@@ -6910,6 +6915,17 @@ export const SimpleMasterPanel = ({
         }
       }
 
+      // 含まれる子の並び順・表示の変更をここでまとめて保存する【12-11】
+      if (editingId && onSaveChildItem && Object.keys(childEdits).length > 0) {
+        const childItems = label === 'カテゴリーグループ' ? (productCategories || []) : (productSubCategories || []);
+        for (const [childId, edit] of Object.entries(childEdits)) {
+          const original = childItems.find((child) => child.id === childId);
+          if (!original) continue;
+          await onSaveChildItem({ ...original, ...edit });
+        }
+      }
+
+      setChildEdits({});
       if (editingId) {
         setDraft(savedDraft);
         setSelectedSnapshot(savedDraft);
@@ -6931,8 +6947,9 @@ export const SimpleMasterPanel = ({
   // 変更が入ったか(draftが選択時スナップショットと異なるか)。true の間だけ保存/キャンセルを出す。
   const isDirty = useMemo(() => {
     if (!editingId || !selectedSnapshot) return false;
+    if (Object.keys(childEdits).length > 0) return true;
     return JSON.stringify(draft) !== JSON.stringify(selectedSnapshot);
-  }, [editingId, selectedSnapshot, draft]);
+  }, [editingId, selectedSnapshot, draft, childEdits]);
 
   const renderListSubInfo = (item) => {
     if (label === '売場') {
@@ -7099,6 +7116,7 @@ export const SimpleMasterPanel = ({
     const groupName = String(draft.name || '').trim();
 
     return (productCategories || [])
+      .map((category) => (childEdits[category.id] ? { ...category, ...childEdits[category.id] } : category))
       .filter((category) => {
         const categoryGroupId = String(category.groupId || category.categoryGroupId || '').trim();
         const categoryGroupName = String(category.groupName || category.categoryGroupName || '').trim();
@@ -7166,6 +7184,7 @@ export const SimpleMasterPanel = ({
     const categoryName = String(draft.name || '').trim();
 
     return (productSubCategories || [])
+      .map((subCategory) => (childEdits[subCategory.id] ? { ...subCategory, ...childEdits[subCategory.id] } : subCategory))
       .filter((subCategory) => {
         const subCategoryCategoryId = String(subCategory.categoryId || '').trim();
         const subCategoryCategoryName = String(subCategory.categoryName || '').trim();
@@ -7284,46 +7303,41 @@ export const SimpleMasterPanel = ({
     }
   };
 
-  // 含まれるカテゴリー / サブカテゴリーの並び順（▲▼）と表示・非表示。押したらすぐ保存する【12-10】
+  // 含まれるカテゴリー / サブカテゴリーの並び順（▲▼）と表示・非表示。下の「保存」でまとめて保存する【12-11】
   // 並び順は子の sortOrder を 10, 20, 30… に振り直す。非表示は isActive:false（商品の分類選択・レジの部門打ちに出さない）。
-  const [childBusy, setChildBusy] = useState(false);
+  const childBusy = saving;
+  const childOriginal = (childId) => (
+    (label === 'カテゴリーグループ' ? (productCategories || []) : (productSubCategories || []))
+      .find((child) => child.id === childId) || null
+  );
 
-  const handleMoveChild = async (children, index, direction) => {
-    if (!onSaveChildItem || childBusy) return;
+  // 元の値と同じになった項目は外す（全部戻せば「変更なし」に戻る）
+  const setChildEdit = (current, childId, patch) => {
+    const original = childOriginal(childId) || {};
+    const merged = { ...(current[childId] || {}), ...patch };
+    const cleaned = {};
+    if (merged.sortOrder !== undefined && Number(merged.sortOrder) !== Number(original.sortOrder)) cleaned.sortOrder = merged.sortOrder;
+    if (merged.isActive !== undefined && merged.isActive !== (original.isActive !== false)) cleaned.isActive = merged.isActive;
+    const next = { ...current };
+    if (Object.keys(cleaned).length > 0) next[childId] = cleaned;
+    else delete next[childId];
+    return next;
+  };
+
+  const handleMoveChild = (children, index, direction) => {
     const targetIndex = index + direction;
     if (index < 0 || targetIndex < 0 || targetIndex >= children.length) return;
     const reordered = [...children];
     const [moved] = reordered.splice(index, 1);
     reordered.splice(targetIndex, 0, moved);
-    setChildBusy(true);
-    try {
-      for (let i = 0; i < reordered.length; i += 1) {
-        const child = reordered[i];
-        const nextSortOrder = (i + 1) * 10;
-        if (!child?.id || Number(child.sortOrder) === nextSortOrder) continue;
-        await onSaveChildItem({ ...child, sortOrder: nextSortOrder });
-      }
-      onSaved?.();
-    } catch (error) {
-      console.error('[child move] failed', error);
-      alert(`並び替えに失敗しました: ${error?.message || error}`);
-    } finally {
-      setChildBusy(false);
-    }
+    setChildEdits((current) => reordered.reduce((acc, child, i) => (
+      child?.id ? setChildEdit(acc, child.id, { sortOrder: (i + 1) * 10 }) : acc
+    ), current));
   };
 
-  const handleToggleChildActive = async (child) => {
-    if (!onSaveChildItem || childBusy || !child?.id) return;
-    setChildBusy(true);
-    try {
-      await onSaveChildItem({ ...child, isActive: child.isActive === false });
-      onSaved?.();
-    } catch (error) {
-      console.error('[child visibility] failed', error);
-      alert(`表示の切り替えに失敗しました: ${error?.message || error}`);
-    } finally {
-      setChildBusy(false);
-    }
+  const handleToggleChildActive = (child) => {
+    if (!child?.id) return;
+    setChildEdits((current) => setChildEdit(current, child.id, { isActive: child.isActive === false }));
   };
 
   const renderChildRowControls = (children, index, child) => {
@@ -7340,7 +7354,7 @@ export const SimpleMasterPanel = ({
             'inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-black transition',
             hidden ? 'bg-gray-200 text-gray-600 hover:bg-gray-300' : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
           )}
-          title={hidden ? '表示に戻す' : '非表示にする（商品の分類選択・レジの部門打ちに出さない）'}
+          title={hidden ? '表示に戻す（保存で確定）' : '非表示にする（保存で確定。商品の分類選択・レジの部門打ちに出さない）'}
         >
           {hidden ? <EyeOff size={13} strokeWidth={2.6} /> : <Eye size={13} strokeWidth={2.6} />}
           {hidden ? '非表示' : '表示'}
@@ -8229,7 +8243,7 @@ export const SimpleMasterPanel = ({
                 <div>
                   <div className="text-xs font-black text-gray-500">含まれるカテゴリー</div>
                   <div className="mt-0.5 text-[11px] font-bold text-gray-500">
-                    ▲▼で並び順、「表示」で非表示を切り替えられます（押すとすぐ保存）。
+                    ▲▼で並び順、「表示」で非表示を切り替え、下の「保存」で確定します。
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -8311,7 +8325,7 @@ export const SimpleMasterPanel = ({
                 <div>
                   <div className="text-xs font-black text-gray-500">含まれるサブカテゴリー</div>
                   <div className="mt-0.5 text-[11px] font-bold text-gray-500">
-                    ▲▼で並び順、「表示」で非表示を切り替えられます（押すとすぐ保存）。
+                    ▲▼で並び順、「表示」で非表示を切り替え、下の「保存」で確定します。
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
