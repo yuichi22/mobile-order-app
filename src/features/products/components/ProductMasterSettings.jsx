@@ -6670,7 +6670,8 @@ export const SimpleMasterPanel = ({
     return list.filter((item) => JSON.stringify(item).toLowerCase().includes(normalizedKeyword));
   }, [items, keyword, salesAreaFilter, label, productSalesAreas]);
 
-  const isSortableMaster = label === 'カテゴリー' || label === 'カテゴリーグループ';
+  // 売場も一覧の「並び替え」（▲▼）で並べる。並び順の数字入力は使わない【12-11】
+  const isSortableMaster = label === 'カテゴリー' || label === 'カテゴリーグループ' || label === '売場';
 
   const sortedItems = useMemo(() => {
     const sourceItems = filteredItems || [];
