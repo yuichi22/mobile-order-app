@@ -226,6 +226,13 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
   const [posProductMessage, setPosProductMessage] = useState(null);
   // バーコード未登録商品の会計モーダル(売り場起点・POSレジ用)。null=閉
   const [uncodedSalesArea, setUncodedSalesArea] = useState(null);
+  // 売場ボタンはマスター設定の並び順（sortOrder）どおりに並べる【12-11】
+  const sortedSalesAreas = useMemo(() => [...(productMasterSalesAreas || [])].sort((a, b) => {
+    const aSort = Number.isFinite(Number(a.sortOrder)) ? Number(a.sortOrder) : 999999;
+    const bSort = Number.isFinite(Number(b.sortOrder)) ? Number(b.sortOrder) : 999999;
+    if (aSort !== bSort) return aSort - bSort;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'ja');
+  }), [productMasterSalesAreas]);
   // お気に入り(よく売る商品)モーダルの開閉。
   const [favoritesModalOpen, setFavoritesModalOpen] = useState(false);
   // ORDERテイクアウトの商品リスト絞り込みカテゴリー。''=すべて
@@ -3148,7 +3155,7 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
                       </div>
                     ) : (
                       <div className="mb-4 grid grid-cols-1 gap-1.5">
-                        {productMasterSalesAreas.map((salesArea) => (
+                        {sortedSalesAreas.map((salesArea) => (
                           <button
                             key={salesArea.id || salesArea.name}
                             type="button"
