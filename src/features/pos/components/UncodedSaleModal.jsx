@@ -52,8 +52,14 @@ const UncodedSaleModal = ({
   const groupOptions = useMemo(() => (
     allowedGroupNames.length > 0
       ? productCategoryGroups.filter((group) => allowedGroupNames.includes(String(group.name || '').trim()))
-      : productCategoryGroups
-  ), [allowedGroupNames, productCategoryGroups]);
+      : [...productCategoryGroups]
+  ).sort((a, b) => {
+    // カテゴリーグループも並び順（sortOrder）どおり【12-11】
+    const aSort = Number.isFinite(Number(a.sortOrder)) ? Number(a.sortOrder) : 999999;
+    const bSort = Number.isFinite(Number(b.sortOrder)) ? Number(b.sortOrder) : 999999;
+    if (aSort !== bSort) return aSort - bSort;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'ja');
+  }), [allowedGroupNames, productCategoryGroups]);
 
   const categoryOptions = useMemo(() => (
     selectedGroup
