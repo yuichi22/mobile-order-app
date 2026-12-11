@@ -2146,7 +2146,6 @@ const PosDummyTabbedPage = ({ item, productMaster, storeId, defaultTaxRate = 10,
           productCategoryGroups={productMaster?.productCategoryGroups || []}
           fields={[
             { id: 'name', label: '売場名' },
-            { id: 'sortOrder', label: '並び順', type: 'number' },
             { id: 'color', label: 'カラー' },
             // 手打ち品・原価未登録品の粗利計算に使う原価率(%)。原価=売価×原価率。
             { id: 'costRate', label: '原価率 %', type: 'number', helpText: '手打ち品や原価未登録品の粗利計算に使う原価率です。例: 60 → 原価=売価×60%（粗利=売価×40%）。空欄は原価率未設定として粗利に含めません。' },
