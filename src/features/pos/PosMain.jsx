@@ -53,6 +53,7 @@ import { getActiveStocktake, applyStocktakeSaleAdjustment } from '../inventory/s
 import { getAuth } from 'firebase/auth';
 import { buildRecheckoutCartItems, buildRecheckoutDiscount, buildRecheckoutPointsItem } from './corrections/recheckoutModel';
 import { findGlassesSalesArea } from './utils/glassesSalesArea';
+import { addToCartLines, applyDiscountToCartLines, baseLineId, clearDiscountInCartLines, findPlainLine } from './utils/cartLineSplit';
 
 const TAKEOUT_PAYMENT_METHOD_OPTIONS = [
   {
@@ -266,6 +267,8 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
   const [lineDiscountManualValue, setLineDiscountManualValue] = useState('');
   // 単品割引の入力方法(percent=%割引 / amount=金額割引)。既定は%。
   const [lineDiscountMode, setLineDiscountMode] = useState('percent');
+  // 複数点の行に割引するときの対象点数。行の数量より少なければ行を分ける。
+  const [lineDiscountTargetQty, setLineDiscountTargetQty] = useState(0);
   // 単品割引の会計区分(売上値引き/販促費)。
   const [lineDiscountCategory, setLineDiscountCategory] = useState('sales_discount');
   const [isTakeoutSubmitting, setIsTakeoutSubmitting] = useState(false);
@@ -529,10 +532,13 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
   const cartRowRefs = useRef(new Map());
   useEffect(() => {
     if (!lastAddedCartItem) return undefined;
-    const row = cartRowRefs.current.get(lastAddedCartItem.id);
+    const plainLine = findPlainLine(takeoutCart, lastAddedCartItem.baseId);
+    const row = plainLine ? cartRowRefs.current.get(plainLine.id) : null;
     if (row) row.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     const timer = window.setTimeout(() => setLastAddedCartItem(null), 1600);
     return () => window.clearTimeout(timer);
+    // 追加した直後に1回だけスクロールする。カートが変わるたびには動かさない。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastAddedCartItem]);
 
   const addPosCartItem = (payload) => {
@@ -540,27 +546,10 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
 
     // POSでは商品がカートに入ったら右ペインを会計画面に切替える（待機=履歴 → 会計）。
     if (registerMode === 'pos') setIsTakeoutMode(true);
-    setLastAddedCartItem({ id: payload.id });
+    // 割引した行はロック済み。同じ商品は定価の行に入るので、光らせる行も定価の行で探す。
+    setLastAddedCartItem({ baseId: baseLineId(payload.id) });
 
-    setTakeoutCart((current) => {
-      const existing = current.find((item) => item.id === payload.id);
-
-      if (existing) {
-        return current.map((item) => (
-          item.id === payload.id
-            ? { ...item, quantity: Number(item.quantity || 0) + Number(payload.quantity || 1) }
-            : item
-        ));
-      }
-
-      return [
-        ...current,
-        {
-          ...payload,
-          quantity: Number(payload.quantity || 1)
-        }
-      ];
-    });
+    setTakeoutCart((current) => addToCartLines(current, payload, Number(payload.quantity || 1)));
   };
 
   const addPosProductToCart = (product) => {
@@ -1065,28 +1054,13 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
   const addTakeoutCartItem = (menuItem) => {
     if (!menuItem?.id) return;
 
-    setTakeoutCart((current) => {
-      const existing = current.find((item) => item.id === menuItem.id);
-      if (existing) {
-        return current.map((item) => (
-          item.id === menuItem.id
-            ? { ...item, quantity: Number(item.quantity || 0) + 1 }
-            : item
-        ));
-      }
-
-      return [
-        ...current,
-        {
-          id: menuItem.id,
-          name: menuItem.name || '未設定商品',
-          categoryId: menuItem.category || menuItem.categoryId || '',
-          categoryName: menuItem.categoryName || 'カテゴリー未設定',
-          takeoutPrice: Number(menuItem.takeoutPrice || 0),
-          quantity: 1
-        }
-      ];
-    });
+    setTakeoutCart((current) => addToCartLines(current, {
+      id: menuItem.id,
+      name: menuItem.name || '未設定商品',
+      categoryId: menuItem.category || menuItem.categoryId || '',
+      categoryName: menuItem.categoryName || 'カテゴリー未設定',
+      takeoutPrice: Number(menuItem.takeoutPrice || 0)
+    }, 1));
   };
 
   const updateTakeoutCartQuantity = (itemId, delta) => {
@@ -1096,6 +1070,8 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
           if (item.id !== itemId) return item;
 
           const currentQuantity = Number(item.quantity || 0);
+          // 割引した行はロック。数量を増やさない（減らす・削除はできる）。
+          if (delta > 0 && item.lineDiscount) return item;
           const nextQuantity = Math.max(currentQuantity + delta, 0);
 
           // 在庫制限は POS_ENFORCE_STOCK_LIMIT で一括ON/OFF。棚卸し中など在庫が
@@ -1132,19 +1108,14 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
   };
 
   // 商品個別割引(percent)を対象カート行に適用/解除する。
-  const applyLineDiscount = (itemId, lineDiscount) => {
-    setTakeoutCart((current) => current.map((item) => (
-      item.id === itemId ? { ...item, lineDiscount } : item
-    )));
+  // targetQuantity が行の数量より少なければ、その点数だけ別の行に分けて割引する。
+  const applyLineDiscount = (itemId, lineDiscount, targetQuantity) => {
+    setTakeoutCart((current) => applyDiscountToCartLines(current, itemId, lineDiscount, targetQuantity));
   };
 
+  // 割引を外す。同じ商品の定価の行があればそこへ戻して1行にする。
   const clearLineDiscount = (itemId) => {
-    setTakeoutCart((current) => current.map((item) => {
-      if (item.id !== itemId) return item;
-      const next = { ...item };
-      delete next.lineDiscount;
-      return next;
-    }));
+    setTakeoutCart((current) => clearDiscountInCartLines(current, itemId));
   };
 
   const lineDiscountTarget = useMemo(
@@ -2813,7 +2784,9 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
                 : (linePct > 0 ? Math.floor(lineAmount * (linePct / 100)) : 0);
               const lineNet = Math.max(0, lineAmount - lineDiscountInput);
               const hasLineDiscount = lineDiscountInput > 0;
-              const isJustAdded = lastAddedCartItem?.id === item.id;
+              const isJustAdded = Boolean(lastAddedCartItem)
+                && !item.lineDiscount
+                && baseLineId(item.id) === lastAddedCartItem.baseId;
               return (
               <div
                 key={item.id}
@@ -2882,11 +2855,12 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
                     <button
                       type="button"
                       onClick={() => updateTakeoutCartQuantity(item.id, 1)}
+                      title={item.lineDiscount ? '割引した行には足せません。商品を読むと定価の行に入ります' : undefined}
                       disabled={
-                        POS_ENFORCE_STOCK_LIMIT &&
+                        Boolean(item.lineDiscount) || (POS_ENFORCE_STOCK_LIMIT &&
                         registerMode === 'pos' &&
                         item.sourceType === 'retail' &&
-                        Number(item.quantity || 0) >= Number(item.stockQuantity || 0)
+                        Number(item.quantity || 0) >= Number(item.stockQuantity || 0))
                       }
                       className="flex h-9 w-9 items-center justify-center rounded-lg text-ui hover:bg-ui-50 disabled:cursor-not-allowed disabled:text-gray-300 disabled:hover:bg-white"
                     >
@@ -2903,6 +2877,7 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
                           item.lineDiscount ? String(Number(item.lineDiscount.value) || '') : ''
                         );
                         setLineDiscountCategory(item.lineDiscount?.accountingCategory || 'sales_discount');
+                        setLineDiscountTargetQty(Number(item.quantity || 0));
                         setLineDiscountTargetId(item.id);
                       }}
                       className={`flex h-9 items-center gap-1 rounded-lg border px-3 text-xs font-black transition-all active:scale-95 ${
@@ -3805,7 +3780,9 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
     />
 
     {lineDiscountTarget && (() => {
-      const targetLineAmount = Number(lineDiscountTarget.takeoutPrice || 0) * Number(lineDiscountTarget.quantity || 0);
+      const lineQuantity = Number(lineDiscountTarget.quantity || 0);
+      const targetQty = Math.max(1, Math.min(lineQuantity, Number(lineDiscountTargetQty) || lineQuantity));
+      const targetLineAmount = Number(lineDiscountTarget.takeoutPrice || 0) * targetQty;
       const category = lineDiscountCategory === 'promo_expense' ? 'promo_expense' : 'sales_discount';
       const categoryLabel = category === 'promo_expense' ? '販促費' : '売上値引き';
       const mode = lineDiscountMode === 'amount' ? 'amount' : 'percent';
@@ -3838,7 +3815,7 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
             ? `${categoryLabel} ${inputPct}%引き`
             : `${categoryLabel} ¥${inputAmount.toLocaleString()}引き`,
           accountingCategory: category
-        });
+        }, targetQty);
         closeModal();
       };
 
@@ -3855,7 +3832,7 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
                 </div>
                 <h3 className="mt-1 truncate text-lg font-black">{lineDiscountTarget.name}</h3>
                 <p className="text-xs font-bold text-white/80">
-                  対象金額 ¥{targetLineAmount.toLocaleString()}（{Number(lineDiscountTarget.quantity || 0)}点）
+                  対象金額 ¥{targetLineAmount.toLocaleString()}（{targetQty}点）
                 </p>
               </div>
               <button
@@ -3869,6 +3846,50 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
             </div>
 
             <div className="space-y-5 p-6">
+              {lineQuantity > 1 && (
+                <div>
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="text-xs font-black uppercase tracking-widest text-gray-500">割引する点数</span>
+                    <span className="text-[11px] font-bold text-gray-500">
+                      {targetQty < lineQuantity ? `残り ${lineQuantity - targetQty} 点は別の行になります` : 'この行の全部'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div className="flex items-center rounded-xl border-2 border-gray-200 bg-white p-1">
+                      <button
+                        type="button"
+                        onClick={() => setLineDiscountTargetQty(Math.max(1, targetQty - 1))}
+                        disabled={targetQty <= 1}
+                        className="flex h-10 w-10 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 disabled:text-gray-300 disabled:hover:bg-white"
+                        aria-label="1点減らす"
+                      >
+                        <Minus size={16} />
+                      </button>
+                      <span className="w-16 text-center font-mono text-2xl font-black text-gray-800">{targetQty}</span>
+                      <button
+                        type="button"
+                        onClick={() => setLineDiscountTargetQty(Math.min(lineQuantity, targetQty + 1))}
+                        disabled={targetQty >= lineQuantity}
+                        className="flex h-10 w-10 items-center justify-center rounded-lg text-ui hover:bg-ui-50 disabled:text-gray-300 disabled:hover:bg-white"
+                        aria-label="1点増やす"
+                      >
+                        <Plus size={16} />
+                      </button>
+                    </div>
+                    <span className="text-sm font-black text-gray-500">/ 全 {lineQuantity} 点</span>
+                    {targetQty < lineQuantity && (
+                      <button
+                        type="button"
+                        onClick={() => setLineDiscountTargetQty(lineQuantity)}
+                        className="ml-auto rounded-lg border border-gray-200 px-3 py-2 text-xs font-black text-gray-500 hover:bg-gray-50"
+                      >
+                        全部
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <div className="mb-2 text-xs font-black uppercase tracking-widest text-gray-500">会計区分</div>
                 <div className="grid grid-cols-2 gap-2">
