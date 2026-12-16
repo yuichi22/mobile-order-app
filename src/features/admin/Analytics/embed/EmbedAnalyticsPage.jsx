@@ -48,11 +48,24 @@ const useReportHeight = (ref) => {
   useEffect(() => {
     const el = ref.current;
     if (!el || window.parent === window || typeof ResizeObserver === 'undefined') return undefined;
-    const report = () => window.parent.postMessage({ type: 'akuto:embed-height', height: el.scrollHeight }, '*');
+    // 枠の中ではスクロールさせず、ホイール・スワイプをそのままポータルのページへ渡す。
+    // POS 全体の overscroll-behavior: none（index.css）は枠の外へのスクロールの受け渡しも止めるので、ここでは戻す。
+    const roots = [document.documentElement, document.body];
+    const saved = roots.map((node) => [node.style.overscrollBehavior, node.style.overflowY]);
+    roots.forEach((node) => { node.style.overscrollBehavior = 'auto'; node.style.overflowY = 'hidden'; });
+    const report = () => {
+      const height = Math.ceil(Math.max(el.scrollHeight, el.getBoundingClientRect().height)) + 2;
+      window.parent.postMessage({ type: 'akuto:embed-height', height }, '*');
+    };
     const observer = new ResizeObserver(report);
     observer.observe(el);
     report();
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      roots.forEach((node, index) => {
+        [node.style.overscrollBehavior, node.style.overflowY] = saved[index];
+      });
+    };
   }, [ref]);
 };
 

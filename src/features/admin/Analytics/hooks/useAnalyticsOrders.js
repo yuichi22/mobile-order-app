@@ -175,7 +175,18 @@ export const useAnalyticsOrders = ({
   weeklyBaseDate,
   selectedPeriodId = 'all'
 }) => {
-  const [orders, setOrders] = useState([]);
+  // 読み込み中かどうかは「いま表示している結果がどの条件のものか」で判断する（期間を変えた直後は読み込み中）。
+  const requestKey = [
+    storeId || '',
+    period,
+    toDate(currentDate)?.getTime() || 0,
+    toDate(customRange?.start)?.getTime() || 0,
+    toDate(customRange?.end)?.getTime() || 0,
+    toDate(weeklyBaseDate)?.getTime() || 0,
+    selectedPeriodId || ''
+  ].join('|');
+  const [result, setResult] = useState({ key: null, orders: [] });
+  const setOrders = (next) => setResult({ key: requestKey, orders: next });
   // 埋め込み(閲覧専用)では取引・EC注文・注文を関数(getEmbedAnalytics)から受け取る。
   const embed = useAnalyticsEmbed();
   const embedLoad = embed?.load || null;
@@ -400,7 +411,11 @@ export const useAnalyticsOrders = ({
     return () => {
       isActive = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- requestKey は下の値から作る
   }, [storeId, embedLoad, period, currentDate, customRange, weeklyBaseDate, selectedPeriodId]);
 
-  return orders;
+  return {
+    orders: result.orders,
+    loading: Boolean(storeId) && result.key !== requestKey
+  };
 };
