@@ -25,6 +25,7 @@ import { useAnalyticsSummary } from './hooks/useAnalyticsSummary';
 import { useWeeklyTrendBaseDate } from './hooks/useWeeklyTrendBaseDate';
 import WeeklyComparisonCard from './components/WeeklyComparisonCard';
 import { DatePanel } from '../../../shared/components/akuto/DateField';
+import { useAnalyticsEmbed } from './embed/analyticsEmbedContext';
 
 const formatDateLabel = (date) => {
   const target = new Date(date || new Date());
@@ -118,8 +119,11 @@ const DailyClosingDateNavigator = ({ currentDate, shiftDate, setCurrentDate }) =
 
 const AnalyticsDashboard = ({ mode = 'analytics' }) => {
   const { storeId: authStoreId } = useAuth();
-
-  const storeId = authStoreId;
+  // ポータル埋め込み(閲覧専用)では店舗は入場券で決まり、マスターは関数から受け取る。
+  // Firestore を読む既存フックには null を渡して止める。
+  const embed = useAnalyticsEmbed();
+  const storeId = embed ? embed.storeId : authStoreId;
+  const firestoreStoreId = embed ? null : storeId;
   const dashboardMode = mode === 'dailyClosing' ? 'dailyClosing' : 'analytics';
 
   const [period, setPeriod] = useState('daily');
@@ -145,10 +149,18 @@ const AnalyticsDashboard = ({ mode = 'analytics' }) => {
   // 「サブカテゴリにドリルした時だけ・売れた商品だけ」遅延取得する（全商品先読みは重いため廃止）。
   const [productSalesAreas, setProductSalesAreas] = useState([]);
 
-  const { menuItems = [] } = useMenuData(storeId);
-  const { categories = [] } = useCategoryData(storeId);
-  const { periods = [] } = usePeriodData(storeId);
-  const { settings: storeSettings } = useStoreSettings(storeId);
+  const { menuItems: liveMenuItems = [] } = useMenuData(firestoreStoreId);
+  const { categories: liveCategories = [] } = useCategoryData(firestoreStoreId);
+  const { periods: livePeriods = [] } = usePeriodData(firestoreStoreId);
+  const { settings: liveStoreSettings } = useStoreSettings(firestoreStoreId);
+  const embedMasters = embed?.masters || null;
+  const menuItems = useMemo(() => (embedMasters ? embedMasters.menuItems || [] : liveMenuItems), [embedMasters, liveMenuItems]);
+  const categories = useMemo(() => (embedMasters ? embedMasters.categories || [] : liveCategories), [embedMasters, liveCategories]);
+  const periods = useMemo(() => (embedMasters ? embedMasters.periods || [] : livePeriods), [embedMasters, livePeriods]);
+  const storeSettings = useMemo(
+    () => (embedMasters ? { ...liveStoreSettings, ...(embedMasters.storeSettings || {}) } : liveStoreSettings),
+    [embedMasters, liveStoreSettings]
+  );
   const {
     weeklyBaseDate,
     weeklyBaseDateKey,
@@ -159,7 +171,11 @@ const AnalyticsDashboard = ({ mode = 'analytics' }) => {
     ? weeklyBaseDate
     : currentDate;
     
-  const { settings: businessSettings } = useBusinessSettings(storeId);
+  const { settings: liveBusinessSettings } = useBusinessSettings(firestoreStoreId);
+  const businessSettings = useMemo(
+    () => (embedMasters ? { ...liveBusinessSettings, ...(embedMasters.businessSettings || {}) } : liveBusinessSettings),
+    [embedMasters, liveBusinessSettings]
+  );
 
   const categoryColorMap = useMemo(() => {
     const map = {};
@@ -221,6 +237,12 @@ const AnalyticsDashboard = ({ mode = 'analytics' }) => {
   useEffect(() => {
     let cancelled = false;
     const loadClassificationMaster = async () => {
+      if (embedMasters) {
+        setProductCategories(embedMasters.productCategories || []);
+        setProductCategoryGroups(embedMasters.productCategoryGroups || []);
+        setProductSalesAreas(embedMasters.productSalesAreas || []);
+        return;
+      }
       if (!storeId) {
         setProductCategories([]);
         setProductCategoryGroups([]);
@@ -245,12 +267,13 @@ const AnalyticsDashboard = ({ mode = 'analytics' }) => {
     return () => {
       cancelled = true;
     };
-  }, [storeId]);
+  }, [storeId, embedMasters]);
 
   // この端末の登録レジ→所属部門。分析は既定でこの部門を表示する。
   const activeRegister = useMemo(
-    () => getActiveRegisterContext(storeId, storeSettings?.registers, storeSettings?.departments),
-    [storeId, storeSettings?.registers, storeSettings?.departments]
+    // 埋め込みはこの端末のレジと関係ないので、全体を既定にする。
+    () => (embed ? null : getActiveRegisterContext(storeId, storeSettings?.registers, storeSettings?.departments)),
+    [embed, storeId, storeSettings?.registers, storeSettings?.departments]
   );
   const activeDepartment = useMemo(
     () => getDepartmentById(activeRegister?.departmentId, storeSettings?.departments),

@@ -3,6 +3,7 @@ import { collection, documentId, getDocs, query, where, Timestamp } from 'fireba
 
 import { db } from '../../../../shared/api/firebase/client';
 import { toDate } from '../utils/analyticsHelpers';
+import { useAnalyticsEmbed } from '../embed/analyticsEmbedContext';
 
 const getItemQuantity = (item) => {
   const quantity = Number(item?.quantity ?? 1);
@@ -175,6 +176,9 @@ export const useAnalyticsOrders = ({
   selectedPeriodId = 'all'
 }) => {
   const [orders, setOrders] = useState([]);
+  // 埋め込み(閲覧専用)では取引・EC注文・注文を関数(getEmbedAnalytics)から受け取る。
+  const embed = useAnalyticsEmbed();
+  const embedLoad = embed?.load || null;
 
   useEffect(() => {
     if (!storeId) {
@@ -218,10 +222,50 @@ export const useAnalyticsOrders = ({
 
       const startTimestamp = Timestamp.fromDate(start);
       const endTimestamp = Timestamp.fromDate(end);
-      const transactionsCollection = collection(db, 'stores', storeId, 'transactions');
 
-      const mapTransactionDoc = (transactionDoc) => {
-        const data = transactionDoc.data();
+      // 埋め込みは1回の呼び出しで取引とEC注文をまとめて受け取る（同じ paidAt の範囲）。
+      let embedRangePromise = null;
+      const loadEmbedRange = () => {
+        if (!embedRangePromise) {
+          embedRangePromise = embedLoad('transactions', { start: start.toISOString(), end: end.toISOString() });
+        }
+        return embedRangePromise;
+      };
+      const fetchTransactionDocs = async () => {
+        if (embedLoad) return (await loadEmbedRange()).transactions || [];
+        // 取引は paidAt(売上日時) の単一レンジクエリで取得する。会計取引は必ず
+        // paidAt を持つ(POSの会計時に serverTimestamp で付与)ため、旧来の timestamp 併用
+        // (paidAt 欠落の保険)は不要。クエリを1本にして読み取り量を約半減させる。
+        const snapshot = await getDocs(query(
+          collection(db, 'stores', storeId, 'transactions'),
+          where('paidAt', '>=', startTimestamp),
+          where('paidAt', '<=', endTimestamp)
+        ));
+        return snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
+      };
+      const fetchEcOrderDocs = async () => {
+        if (embedLoad) return (await loadEmbedRange()).ecOrders || [];
+        const snapshot = await getDocs(query(
+          collection(db, 'stores', storeId, 'ecOrders'),
+          where('paidAt', '>=', startTimestamp),
+          where('paidAt', '<=', endTimestamp)
+        ));
+        return snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
+      };
+      const fetchOrderDocsByIds = async (ids) => {
+        if (embedLoad) return (await embedLoad('orders', { ids })).orders || [];
+        const ordersCollection = collection(db, 'stores', storeId, 'orders');
+        const chunks = [];
+        for (let i = 0; i < ids.length; i += 30) {
+          chunks.push(ids.slice(i, i + 30));
+        }
+        const orderSnapshots = await Promise.all(
+          chunks.map((chunk) => getDocs(query(ordersCollection, where(documentId(), 'in', chunk))))
+        );
+        return orderSnapshots.flatMap((snapshot) => snapshot.docs.map((orderDoc) => ({ id: orderDoc.id, ...orderDoc.data() })));
+      };
+
+      const mapTransactionDoc = ({ id, ...data }) => {
 
         const paidAt = data.paidAt?.toDate
           ? data.paidAt.toDate()
@@ -232,7 +276,7 @@ export const useAnalyticsOrders = ({
           new Date();
 
         return {
-          id: transactionDoc.id,
+          id,
           ...data,
           timestamp,
           paidAt
@@ -240,20 +284,11 @@ export const useAnalyticsOrders = ({
       };
 
       try {
-        // 取引は paidAt(売上日時) の単一レンジクエリで取得する。会計取引は必ず
-        // paidAt を持つ(POSの会計時に serverTimestamp で付与)ため、旧来の timestamp 併用
-        // (paidAt 欠落の保険)は不要。クエリを1本にして読み取り量を約半減させる。
-        const paidAtQuery = query(
-          transactionsCollection,
-          where('paidAt', '>=', startTimestamp),
-          where('paidAt', '<=', endTimestamp)
-        );
-
-        const paidAtSnapshot = await getDocs(paidAtQuery);
+        const transactionDocs = await fetchTransactionDocs();
 
         if (!isActive) return;
 
-        const fetched = paidAtSnapshot.docs
+        const fetched = transactionDocs
           .map(mapTransactionDoc)
           .filter((transaction) => transaction.isPaid !== false);
 
@@ -263,24 +298,17 @@ export const useAnalyticsOrders = ({
         // EC取得の失敗が店頭分析を巻き込まないよう独立 try/catch。空なら店頭数値は現状と完全一致。
         let ecFetched = [];
         try {
-          const ecOrdersCollection = collection(db, 'stores', storeId, 'ecOrders');
-          const ecQuery = query(
-            ecOrdersCollection,
-            where('paidAt', '>=', startTimestamp),
-            where('paidAt', '<=', endTimestamp)
-          );
-          const ecSnapshot = await getDocs(ecQuery);
+          const ecDocs = await fetchEcOrderDocs();
           if (!isActive) return;
-          ecFetched = ecSnapshot.docs
-            .map((ecDoc) => {
-              const data = ecDoc.data();
+          ecFetched = ecDocs
+            .map(({ id: ecId, ...data }) => {
               const paidAt = data.paidAt?.toDate ? data.paidAt.toDate() : toDate(data.paidAt);
               // EC売上は返金差引後(ネット)を正とする。ポータル(Core)へ送る
               // salesSync の normalizeEcOrder と同じ基準に揃え、分析とポータルの
               // EC売上が一致するようにする。
               const ecNetTotal = Number(data.totalAmount || 0) - Number(data.totalRefunded || 0);
               return {
-                id: ecDoc.id,
+                id: ecId,
                 ...data,
                 totalAmount: ecNetTotal,
                 salesChannel: 'shopify',
@@ -323,21 +351,12 @@ export const useAnalyticsOrders = ({
 
         const orderMap = new Map();
         if (allOrderIds.length > 0) {
-          const ordersCollection = collection(db, 'stores', storeId, 'orders');
-          const chunks = [];
-          for (let i = 0; i < allOrderIds.length; i += 30) {
-            chunks.push(allOrderIds.slice(i, i + 30));
-          }
-          const orderSnapshots = await Promise.all(
-            chunks.map((chunk) => getDocs(query(ordersCollection, where(documentId(), 'in', chunk))))
-          );
+          const orderDocs = await fetchOrderDocsByIds(allOrderIds);
 
           if (!isActive) return;
 
-          orderSnapshots.forEach((snapshot) => {
-            snapshot.forEach((orderDoc) => {
-              orderMap.set(orderDoc.id, { id: orderDoc.id, ...orderDoc.data() });
-            });
+          orderDocs.forEach((orderDoc) => {
+            orderMap.set(orderDoc.id, orderDoc);
           });
         }
 
@@ -381,7 +400,7 @@ export const useAnalyticsOrders = ({
     return () => {
       isActive = false;
     };
-  }, [storeId, period, currentDate, customRange, weeklyBaseDate, selectedPeriodId]);
+  }, [storeId, embedLoad, period, currentDate, customRange, weeklyBaseDate, selectedPeriodId]);
 
   return orders;
 };

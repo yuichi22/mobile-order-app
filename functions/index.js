@@ -9916,6 +9916,8 @@ export { refreshEntitlements } from "./entitlements.js";
 export { provisionStoreForSpace, onProvisionInviteUsed } from "./provisioning.js";
 // AKUTO Core ポータルの「開く」から、ログインした状態で開く（1回限り・約1分の入場券）
 export { issueCoreLoginTicket, redeemCoreLoginTicket } from "./coreLogin.js";
+// ポータルの「分析」に POS の分析を閲覧専用で埋め込む（2026-12-16）
+export { issueAnalyticsTicket, getEmbedAnalytics } from "./embedAnalytics.js";
 
 // --- 会計依頼伝票 (groom「作業完了・お会計」→POSレジへの伝票受け口) ---
 export { receiveCheckoutRequest, lookupPosProduct, listPosSalesAreas, completeCrmBind } from "./checkoutRequests.js";
