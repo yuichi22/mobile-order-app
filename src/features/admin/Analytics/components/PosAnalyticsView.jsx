@@ -305,6 +305,8 @@ const PosAnalyticsView = ({
   const [drillTabs, setDrillTabs] = useState([]);
   const [activeTabId, setActiveTabId] = useState('area');
   const [abcThresholds, setAbcThresholds] = useState({ a: 70, b: 90 });
+  // 商品別（ABC）の基準: 数量・売上・粗利（2026-12-16）。表とランクのまとめで同じ基準にする
+  const [productMetric, setProductMetric] = useState('sales');
   // 売上の税込/税抜表示（端末に記憶。日計と同じ運用）。
   const [taxMode, setTaxMode] = useState(getInitialTaxMode);
   const updateTaxMode = (mode) => {
@@ -688,6 +690,8 @@ const PosAnalyticsView = ({
           showSettings={false}
           showSummary={false}
           pageStep={LIST_STEP}
+          metric={productMetric}
+          onMetricChange={setProductMetric}
         />
       </div>
 
@@ -712,6 +716,8 @@ const PosAnalyticsView = ({
           setAbcThresholds={setAbcThresholds}
           showSettings={false}
           showTable={false}
+          metric={productMetric}
+          onMetricChange={setProductMetric}
         />
       </div>
     </div>

@@ -1,3 +1,4 @@
+import { addItemToProductStats, buildAbcAnalysis, emptyProductStats, sortProducts } from './productMetrics';
 import { isEventDepositRecord, summarizeEventDeposits } from '../../../pos/utils/eventDeposit';
 
 export const WEEKDAY_LABELS = ['日', '月', '火', '水', '木', '金', '土'];
@@ -676,15 +677,9 @@ export const buildAnalyticsSummary = ({
           const quantity = getItemQuantity(item);
           const itemTotal = getItemTotal(item);
 
-          if (!itemStats[name]) {
-            itemStats[name] = {
-              count: 0,
-              sales: 0
-            };
-          }
-
-          itemStats[name].count += quantity;
-          itemStats[name].sales += itemTotal;
+          if (!itemStats[name]) itemStats[name] = emptyProductStats();
+          // 数量・売上と、原価登録済み明細の原価・粗利（ランキング・ABC の原価率・粗利。2026-12-16）
+          addItemToProductStats(itemStats[name], { quantity, total: itemTotal, item });
 
           // 原価スナップ(costPrice)がある明細のみ原価/粗利を積む(日計と同基準)。原価率=100−粗利率。
           const itemHasCost = item?.costPrice !== null && item?.costPrice !== undefined
@@ -763,55 +758,10 @@ export const buildAnalyticsSummary = ({
     : null;
   const costRate = grossProfitRate === null ? null : Math.round((100 - grossProfitRate) * 10) / 10;
 
-  const itemRanking = Object.entries(itemStats)
-    .map(([name, data]) => ({
-      name,
-      ...data
-    }))
-    .sort((left, right) => right.count - left.count)
-    .slice(0, 10);
-
-  const allItems = Object.entries(itemStats)
-    .map(([name, data]) => ({
-      name,
-      ...data
-    }))
-    .sort((left, right) => right.sales - left.sales);
-
-  const abcTotalSales = allItems.reduce((sum, item) => sum + item.sales, 0);
-  let cumulativeSales = 0;
-
-  const abcItems = allItems.map((item) => {
-    cumulativeSales += item.sales;
-
-    const percentage = abcTotalSales > 0
-      ? (cumulativeSales / abcTotalSales) * 100
-      : 0;
-
-    let rank = 'C';
-
-    if (percentage <= abcThresholds.a) rank = 'A';
-    else if (percentage <= abcThresholds.b) rank = 'B';
-
-    return {
-      ...item,
-      cumulativeSales,
-      percentage,
-      rank
-    };
-  });
-
-  const abcSummary = {
-    A: { count: 0, sales: 0, items: [] },
-    B: { count: 0, sales: 0, items: [] },
-    C: { count: 0, sales: 0, items: [] }
-  };
-
-  abcItems.forEach((item) => {
-    abcSummary[item.rank].count += 1;
-    abcSummary[item.rank].sales += item.sales;
-    abcSummary[item.rank].items.push(item);
-  });
+  // 商品の集計（全件）。ランキングと ABC は画面で基準（数量・売上・粗利）を選んで並べ直す（utils/productMetrics.js）
+  const productStats = Object.entries(itemStats).map(([name, data]) => ({ name, ...data }));
+  const itemRanking = sortProducts(productStats, 'count');
+  const abcAnalysis = buildAbcAnalysis(productStats, { metric: 'sales', thresholds: abcThresholds });
 
   const insertionOrderKeys = Object.keys(timeSlots);
 
@@ -1039,11 +989,8 @@ export const buildAnalyticsSummary = ({
     averagePartySize,
     weeklyComparison,
     itemRanking,
-    abcAnalysis: {
-      items: abcItems,
-      summary: abcSummary,
-      totalSales: abcTotalSales
-    },
+    productStats,
+    abcAnalysis,
     chartData,
     maxChartValue: finalMax,
     yAxisTicks,
