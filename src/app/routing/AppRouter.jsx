@@ -80,7 +80,8 @@ const LOCAL_TOP_PATHS = new Set([
   'register',
   'api',
   't',
-  'sso'
+  'sso',
+  'embed'
 ]);
 const matchEntrySlug = (pathname) => {
   const m = String(pathname || '').match(SLUG_PATH_RE);

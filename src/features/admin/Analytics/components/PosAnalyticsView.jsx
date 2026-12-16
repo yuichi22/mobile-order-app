@@ -4,6 +4,7 @@ import { Store, Globe, ChevronRight, X, LayoutGrid, Layers, Tag, TicketPercent, 
 
 import { db } from '../../../../shared/api/firebase/client';
 import { useAnalyticsSummary } from '../hooks/useAnalyticsSummary';
+import { useAnalyticsEmbed } from '../embed/analyticsEmbedContext';
 import { buildDailyClosingSummary } from '../utils/dailyClosingHelpers';
 import AnalyticsChartSection from './AnalyticsChartSection';
 import AbcAnalysisView from './AbcAnalysisView';
@@ -300,11 +301,16 @@ const PosAnalyticsView = ({
   productCategories,
   productCategoryGroups
 }) => {
+  // 埋め込み(閲覧専用)ではブランド・商品の分類も関数から受け取る。
+  const embed = useAnalyticsEmbed();
+  const embedLoad = embed?.load || null;
   const [viewMode, setViewMode] = useState('store'); // 'store' | 'ec' | 'all'
   const [selection, setSelection] = useState({ level: 'all' });
   const [drillTabs, setDrillTabs] = useState([]);
   const [activeTabId, setActiveTabId] = useState('area');
   const [abcThresholds, setAbcThresholds] = useState({ a: 70, b: 90 });
+  // 商品別（ABC）の基準: 数量・売上・粗利（2026-12-16）。表とランクのまとめで同じ基準にする
+  const [productMetric, setProductMetric] = useState('sales');
   // 売上の税込/税抜表示（端末に記憶。日計と同じ運用）。
   const [taxMode, setTaxMode] = useState(getInitialTaxMode);
   const updateTaxMode = (mode) => {
@@ -406,13 +412,16 @@ const PosAnalyticsView = ({
   useEffect(() => {
     if (!needsBrand || !storeId || brandMasterRequestedRef.current) return;
     brandMasterRequestedRef.current = true;
-    getDocs(collection(db, 'stores', storeId, 'brands'))
-      .then((snap) => {
+    const loadBrands = embedLoad
+      ? embedLoad('brands').then((res) => res.brands || [])
+      : getDocs(collection(db, 'stores', storeId, 'brands'))
+        .then((snap) => snap.docs.map((docSnap) => ({ id: docSnap.id, ...(docSnap.data() || {}) })));
+    loadBrands
+      .then((brands) => {
         const map = new Map();
-        snap.forEach((docSnap) => {
-          const data = docSnap.data() || {};
+        brands.forEach((data) => {
           const name = String(data.name || data.brandName || '').trim();
-          if (name) map.set(String(docSnap.id), name);
+          if (name) map.set(String(data.id), name);
         });
         setBrandNameById(map);
       })
@@ -421,7 +430,7 @@ const PosAnalyticsView = ({
         brandMasterRequestedRef.current = false;
         console.error('Failed to load brands (Analytics):', error);
       });
-  }, [needsBrand, storeId]);
+  }, [needsBrand, storeId, embedLoad]);
 
   // タブを開いた時だけ、その範囲で売れた商品(productId)を遅延取得する。全商品(数万件)先読みは廃止し、必要分のみ。
   const activeTabKind = activeTab.kind;
@@ -447,22 +456,27 @@ const PosAnalyticsView = ({
     let cancelled = false;
     (async () => {
       try {
-        const col = collection(db, 'stores', storeId, 'products');
-        const chunks = [];
-        for (let i = 0; i < missing.length; i += 30) chunks.push(missing.slice(i, i + 30));
-        const snaps = await Promise.all(chunks.map((ch) => getDocs(query(col, where(documentId(), 'in', ch)))));
+        let products;
+        if (embedLoad) {
+          products = (await embedLoad('products', { ids: missing })).products || [];
+        } else {
+          const col = collection(db, 'stores', storeId, 'products');
+          const chunks = [];
+          for (let i = 0; i < missing.length; i += 30) chunks.push(missing.slice(i, i + 30));
+          const snaps = await Promise.all(chunks.map((ch) => getDocs(query(col, where(documentId(), 'in', ch)))));
+          products = snaps.flatMap((snap) => snap.docs.map((docSnap) => ({ id: docSnap.id, ...(docSnap.data() || {}) })));
+        }
         if (cancelled) return;
         setProductInfoMap((prev) => {
           const next = new Map(prev);
-          snaps.forEach((snap) => snap.forEach((docSnap) => {
-            const data = docSnap.data() || {};
-            next.set(String(docSnap.id), {
+          products.forEach((data) => {
+            next.set(String(data.id), {
               subCategoryId: String(data.subCategoryId || '').trim(),
               subCategoryName: String(data.subCategoryName || '').trim(),
               brandId: String(data.brandId || '').trim(),
               brandName: String(data.brandName || '').trim()
             });
-          }));
+          });
           return next;
         });
       } catch (error) {
@@ -471,7 +485,7 @@ const PosAnalyticsView = ({
       }
     })();
     return () => { cancelled = true; };
-  }, [needsProductInfo, activeTabKind, activeTabScope, sourceSlices, storeId, resolvePosItem]);
+  }, [needsProductInfo, activeTabKind, activeTabScope, sourceSlices, storeId, resolvePosItem, embedLoad]);
 
   const isSelectedRow = (entry) => (
     selection.tabId === activeTab.id && String(selection.id) === String(entry.id)
@@ -688,6 +702,8 @@ const PosAnalyticsView = ({
           showSettings={false}
           showSummary={false}
           pageStep={LIST_STEP}
+          metric={productMetric}
+          onMetricChange={setProductMetric}
         />
       </div>
 
@@ -712,6 +728,8 @@ const PosAnalyticsView = ({
           setAbcThresholds={setAbcThresholds}
           showSettings={false}
           showTable={false}
+          metric={productMetric}
+          onMetricChange={setProductMetric}
         />
       </div>
     </div>

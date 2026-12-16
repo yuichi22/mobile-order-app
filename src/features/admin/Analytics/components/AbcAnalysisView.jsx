@@ -1,4 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import ProductMetricTabs from './ProductMetricTabs';
+import { buildAbcAnalysis, PRODUCT_METRICS } from '../utils/productMetrics';
 
 const formatCurrency = (value) => `¥${(Number(value) || 0).toLocaleString()}`;
 
@@ -43,11 +45,25 @@ const AbcAnalysisView = ({
   // 画面によってランクのまとめと商品の表を離して置けるよう、片方だけ描画できるようにする。
   showSummary = true,
   showTable = true,
-  pageStep = PAGE_STEP
+  pageStep = PAGE_STEP,
+  // 基準（数量・売上・粗利。2026-12-16）。親が持つと、まとめと表で同じ基準になる。無ければこの中で持つ
+  metric: metricProp,
+  onMetricChange,
+  showMetricTabs = true
 }) => {
-  const items = abcAnalysis?.items || [];
-  const summary = abcAnalysis?.summary || {};
-  const abcTotalSales = abcAnalysis?.totalSales || 0;
+  const [metricState, setMetricState] = useState('sales');
+  const metric = metricProp || metricState;
+  const setMetric = onMetricChange || setMetricState;
+  const metricLabel = PRODUCT_METRICS.find((m) => m.key === metric)?.label || '売上';
+  // 選んだ基準でランクを付け直す（集計は analyticsHelpers の商品別の数字をそのまま使う）
+  const analysis = useMemo(
+    () => buildAbcAnalysis(abcAnalysis?.items || [], { metric, thresholds: abcThresholds }),
+    [abcAnalysis, metric, abcThresholds]
+  );
+  const items = analysis.items;
+  const summary = analysis.summary;
+  const abcTotalSales = analysis.totalValue;
+  const fmtValue = (v) => (metric === 'count' ? `${Math.round(Number(v) || 0).toLocaleString()}点` : formatCurrency(Math.round(Number(v) || 0)));
 
   // ランク絞り込み＋段階表示。全件見られるが、大量時はDOMを抑えて必要な分だけ描画する。
   const [rankFilter, setRankFilter] = useState('all');
@@ -97,7 +113,7 @@ const AbcAnalysisView = ({
           <div className="mb-3">
             <div className="text-lg font-bold text-ui">ランク基準</div>
             <div className="mt-1 text-xs text-ui">
-              売上構成比の境目を調整して、A・B・Cランクの分類基準を決めます。
+              {metricLabel}構成比の境目を調整して、A・B・Cランクの分類基準を決めます。
             </div>
           </div>
 
@@ -171,8 +187,8 @@ const AbcAnalysisView = ({
           <div className="mb-6 grid grid-cols-3 gap-4">
             {(['A', 'B', 'C']).map((rank) => {
               const meta = RANK_META[rank];
-              const data = summary[rank] || { count: 0, sales: 0, items: [] };
-              const share = abcTotalSales > 0 ? (data.sales / abcTotalSales) * 100 : 0;
+              const data = summary[rank] || { count: 0, sales: 0, value: 0, items: [] };
+              const share = abcTotalSales > 0 ? (data.value / abcTotalSales) * 100 : 0;
 
               return (
                 <div key={rank} className={`flex flex-col justify-between rounded-xl border p-4 ${meta.cardClassName}`}>
@@ -188,9 +204,9 @@ const AbcAnalysisView = ({
                       {data.items.length}
                       <span className="ml-1 text-sm font-normal opacity-70">商品</span>
                       <span className="mx-2 opacity-40">/</span>
-                      {formatCurrency(data.sales)}
+                      {fmtValue(data.value)}
                     </div>
-                    <div className="mt-1 text-sm opacity-70">売上構成比 {share.toFixed(1)}%</div>
+                    <div className="mt-1 text-sm opacity-70">{metricLabel}構成比 {share.toFixed(1)}%</div>
                     <div className="rounded-lg bg-white/60 px-3 py-2 text-[11px] leading-relaxed text-gray-600">
                       {meta.summary}
                     </div>
@@ -203,7 +219,7 @@ const AbcAnalysisView = ({
           <div className="mb-6 flex h-6 w-full overflow-hidden rounded-full bg-gray-100 shadow-inner">
             {(['A', 'B', 'C']).map((rank) => {
               const data = summary[rank];
-              const width = abcTotalSales > 0 && data ? (data.sales / abcTotalSales) * 100 : 0;
+              const width = abcTotalSales > 0 && data ? (data.value / abcTotalSales) * 100 : 0;
               if (width === 0) return null;
 
               return (
@@ -221,6 +237,7 @@ const AbcAnalysisView = ({
 
       {showTable && (
         <>
+          {showMetricTabs && <ProductMetricTabs value={metric} onChange={setMetric} className="mb-3" />}
           {/* ランク絞り込み＋表示件数 */}
           <div className="mb-3 flex flex-wrap items-center gap-2">
             {rankTabs.map((tab) => (
@@ -248,9 +265,11 @@ const AbcAnalysisView = ({
                 <tr>
                   <th className="p-3">ランク</th>
                   <th className="p-3">商品名</th>
-                  <th className="p-3 text-right">売上</th>
-                  <th className="p-3 text-right">注文数</th>
-                  <th className="p-3 text-right">売上構成比</th>
+                  <th className="p-3 text-right">数量</th>
+                  <th className="p-3 text-right">売上（税込）</th>
+                  <th className="p-3 text-right">原価率</th>
+                  <th className="p-3 text-right">粗利（税抜）</th>
+                  <th className="p-3 text-right">{metricLabel}構成比</th>
                   <th className="p-3 text-right">累計構成比</th>
                   <th className="p-3 text-right">推奨アクション</th>
                 </tr>
@@ -258,7 +277,7 @@ const AbcAnalysisView = ({
               <tbody className="divide-y divide-gray-100">
                 {filteredItems.length === 0 && (
                   <tr>
-                    <td colSpan="7" className="p-4 text-center text-gray-500">
+                    <td colSpan="9" className="p-4 text-center text-gray-500">
                       対象データがありません
                     </td>
                   </tr>
@@ -272,7 +291,7 @@ const AbcAnalysisView = ({
                       : item.rank === 'B'
                         ? 'bg-ui-50 text-ui'
                         : 'bg-gray-100 text-gray-600';
-                  const share = abcTotalSales > 0 ? (item.sales / abcTotalSales) * 100 : 0;
+                  const share = item.share;
 
                   return (
                     <tr key={`${item.name}-${idx}`} className="hover:bg-gray-50">
@@ -287,8 +306,10 @@ const AbcAnalysisView = ({
                           </span>
                         )}
                       </td>
-                      <td className="p-3 text-right font-mono text-sm">{formatCurrency(item.sales)}</td>
-                      <td className="p-3 text-right font-mono text-sm text-gray-500">{item.count}</td>
+                      <td className="p-3 text-right font-mono text-sm tabular-nums text-gray-700">{Number(item.count || 0).toLocaleString()}</td>
+                      <td className="p-3 text-right font-mono text-sm tabular-nums">{formatCurrency(item.sales)}</td>
+                      <td className="p-3 text-right font-mono text-sm tabular-nums text-gray-700">{item.costRate == null ? '—' : `${item.costRate.toFixed(1)}%`}</td>
+                      <td className="p-3 text-right font-mono text-sm tabular-nums text-gray-700">{item.costRate == null ? '—' : formatCurrency(Math.round(item.gross || 0))}</td>
                       <td className="p-3 text-right font-mono text-xs text-gray-500">{share.toFixed(1)}%</td>
                       <td className="p-3 text-right font-mono text-xs">
                         <div className="flex items-center justify-end gap-2">
@@ -336,7 +357,7 @@ const AbcAnalysisView = ({
 
       {showSummary && (
         <div className="mt-2 text-right text-xs text-gray-500">
-          Aランクは {abcThresholds.a}% まで、Bランクは {abcThresholds.b}% までの累計売上構成比で判定しています。
+          Aランクは {abcThresholds.a}% まで、Bランクは {abcThresholds.b}% までの累計{metricLabel}構成比で判定しています。原価率・粗利は原価が登録されている明細だけで計算しています。
         </div>
       )}
     </div>

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { collection, onSnapshot } from 'firebase/firestore';
 
 import { db } from '../../../../shared/api/firebase/client';
+import { useAnalyticsEmbed } from '../embed/analyticsEmbedContext';
 
 const createYesterday = () => {
   const date = new Date();
@@ -31,9 +32,18 @@ const formatDateKey = (date) => {
   return `${year}-${month}-${day}`;
 };
 
-export const useWeeklyTrendBaseDate = (storeId) => {
-  const [latestClosedDate, setLatestClosedDate] = useState(null);
-  const [loading, setLoading] = useState(Boolean(storeId));
+export const useWeeklyTrendBaseDate = (storeIdArg) => {
+  // 埋め込み(閲覧専用)では最後に締めた日を関数から受け取っている。
+  const embed = useAnalyticsEmbed();
+  const embedClosedKey = embed ? embed.masters?.latestClosedDateKey || null : undefined;
+  const storeId = embed ? null : storeIdArg;
+  const [liveLatestClosedDate, setLatestClosedDate] = useState(null);
+  const [liveLoading, setLoading] = useState(Boolean(storeId));
+  const latestClosedDate = useMemo(
+    () => (embedClosedKey === undefined ? liveLatestClosedDate : parseDateKey(embedClosedKey)),
+    [embedClosedKey, liveLatestClosedDate]
+  );
+  const loading = embedClosedKey === undefined ? liveLoading : false;
 
   useEffect(() => {
     if (!storeId) {
