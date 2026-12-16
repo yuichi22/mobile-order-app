@@ -32,7 +32,7 @@ export function ticketProblem(doc, storeId, now = Date.now()) {
 }
 
 // お客様・スタッフを特定できる項目（キー名で外す）。金額・数量・分類・日時は残す
-const PRIVATE_KEY = /^(person|customer|member|line(User|Id|Name)|phone|tel|email|mail|address|zip|postal|note|memo|comment|staff|cashier|operator|createdBy|updatedBy|uid|userId|userName|displayName|receipt(Email|To)|signature|card(Last|Holder|Brand)|last4|guestName|reserver|reservation(Name|Phone))/i;
+const PRIVATE_KEY = /^(person|customer|member|line(User|Id|Name)|phone|tel|email|mail|address|zip|postal|note|memo|comment|staff|cashier|operator|createdBy|updatedBy|uid|userId|userName|displayName|receipt(Email|To)|signature|card(Last|Holder|Brand)|last4|guestName|reserver|reservation(Name|Phone)|restoredBy|stripe|paymentIntent|crmSource|reason|reversalReason)/i;
 // 客数を数えるのに使う ID は、元の値が分からない形（ハッシュ）にして残す
 const anonId = (v) => (str(v) ? `h_${createHash("sha256").update(str(v)).digest("hex").slice(0, 16)}` : "");
 

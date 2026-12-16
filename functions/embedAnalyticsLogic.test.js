@@ -44,3 +44,11 @@ test("期間と店舗の設定", () => {
   assert.deepEqual(st.registers, [{ id: "r1", name: "1", departmentId: "d1" }]);
   assert.equal(st.stripeKey, undefined);
 });
+
+test("取り消しの理由・決済の ID・操作した人は外す", () => {
+  const out = sanitizeRecord({
+    totalAmount: 500, stripePaymentIntentId: "pi_1", reversalReason: "山田様の返品", crmSource: "line",
+    cancellations: [{ amount: 500, reason: "お客様都合" }], items: [{ name: "A", restoredBy: "uid1" }],
+  });
+  assert.deepEqual(out, { totalAmount: 500, cancellations: [{ amount: 500 }], items: [{ name: "A" }] });
+});
