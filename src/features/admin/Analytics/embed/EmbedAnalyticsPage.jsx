@@ -2,7 +2,7 @@
 // ログインは無し。ポータルが発行した入場券（URL の #ticket=…）で、見てよい店舗の分析だけを
 // POS の関数 getEmbedAnalytics から受け取って、POS の分析画面と同じ部品で表示する。
 // お客様・スタッフを特定できる項目は関数側で外してある。書き込みはしない。
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { httpsCallable } from 'firebase/functions';
 
 import { functionsApi } from '../../../../shared/api/firebase/client';
@@ -43,7 +43,22 @@ const Notice = ({ children }) => (
   </div>
 );
 
+// ポータルの中では iframe の高さを中身に合わせてもらう（スクロールを画面に1つにする）
+const useReportHeight = (ref) => {
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || window.parent === window || typeof ResizeObserver === 'undefined') return undefined;
+    const report = () => window.parent.postMessage({ type: 'akuto:embed-height', height: el.scrollHeight }, '*');
+    const observer = new ResizeObserver(report);
+    observer.observe(el);
+    report();
+    return () => observer.disconnect();
+  }, [ref]);
+};
+
 const EmbedAnalyticsPage = () => {
+  const rootRef = useRef(null);
+  useReportHeight(rootRef);
   const [{ ticket, storeId: initialStoreId }] = useState(readTicket);
   const [stores, setStores] = useState(null);
   const [storeId, setStoreId] = useState(initialStoreId);
@@ -93,7 +108,7 @@ const EmbedAnalyticsPage = () => {
 
   return (
     <AuthContext.Provider value={EMBED_AUTH}>
-      <div className="min-h-screen bg-gray-50 p-4 sm:p-6">
+      <div ref={rootRef} className={`bg-gray-50 ${window.parent === window ? 'min-h-screen p-4 sm:p-6' : 'p-1'}`}>
         {Array.isArray(stores) && stores.length > 1 && (
           <div className="mb-5 flex flex-wrap gap-2">
             {stores.map((store) => (
@@ -101,10 +116,11 @@ const EmbedAnalyticsPage = () => {
                 key={store.storeId}
                 type="button"
                 onClick={() => setStoreId(store.storeId)}
+                aria-pressed={store.storeId === storeId}
                 className={`min-h-[44px] rounded-full px-5 text-sm font-black transition-colors ${
                   store.storeId === storeId
                     ? 'bg-[#3B6E8F] text-white'
-                    : 'bg-white text-gray-700 shadow-sm hover:bg-gray-100'
+                    : 'border-2 border-gray-200 bg-white text-gray-700 hover:border-gray-300'
                 }`}
               >
                 {store.name}

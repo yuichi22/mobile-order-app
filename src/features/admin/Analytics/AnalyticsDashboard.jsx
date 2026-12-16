@@ -386,7 +386,7 @@ const AnalyticsDashboard = ({ mode = 'analytics' }) => {
   };
 
   return (
-    <div className="relative flex min-h-[calc(100vh-140px)] flex-col rounded-xl bg-white p-6 shadow-sm transition-all">
+    <div className={`relative flex ${embed ? '' : 'min-h-[calc(100vh-140px)]'} flex-col rounded-xl bg-white p-6 shadow-sm transition-all`}>
       {dashboardMode === 'analytics' && (
         <AnalyticsToolbar
           period={period}
