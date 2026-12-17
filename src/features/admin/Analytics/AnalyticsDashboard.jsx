@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { collection, getDocs } from 'firebase/firestore';
 
-import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 
 import { db } from '../../../shared/api/firebase/client';
 import { useAuth } from '../../../app/providers/useAuth';
@@ -222,7 +222,7 @@ const AnalyticsDashboard = ({ mode = 'analytics' }) => {
   const effectiveDayOfWeekMode =
     (period === 'monthly' || period === 'custom') && isDayOfWeekMode;
 
-  const orders = useAnalyticsOrders({
+  const { orders, loading: ordersLoading } = useAnalyticsOrders({
     storeId,
     period,
     currentDate: effectiveAnalyticsDate,
@@ -420,6 +420,14 @@ const AnalyticsDashboard = ({ mode = 'analytics' }) => {
         </AnalyticsToolbar>
       )}
 
+      {dashboardMode === 'analytics' && ordersLoading && (
+        <div role="status" className="mb-4 flex items-center justify-center gap-2 rounded-2xl bg-gray-50 px-4 py-3 text-sm font-bold text-gray-500">
+          <Loader2 size={16} strokeWidth={1.5} className="animate-spin" />
+          読み込んでいます
+        </div>
+      )}
+      {/* 期間を変えて読み込んでいる間は、前の期間の数字を薄くして触れないようにする */}
+      <div className={`flex flex-grow flex-col transition-opacity ${dashboardMode === 'analytics' && ordersLoading ? 'pointer-events-none opacity-40' : ''}`}>
       {dashboardMode === 'dailyClosing' ? (
         <DailyClosingPanel
           storeId={storeId}
@@ -550,6 +558,7 @@ const AnalyticsDashboard = ({ mode = 'analytics' }) => {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 };
