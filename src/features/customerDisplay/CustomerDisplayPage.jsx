@@ -116,8 +116,37 @@ const resolveScreen = (screen, now) => {
   return screen;
 };
 
+// 枠と画像の縦横比の差がこれ以内なら、枠いっぱいに広げる（端が少し切れるだけ）。
+// それより違うときは画像を全部見せ、余白は同じ画像をぼかして埋める（黒い帯を出さない）。
+const AD_COVER_TOLERANCE = 0.25;
+
+const useBoxSize = () => {
+  const ref = useRef(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      setSize({ width, height });
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, size];
+};
+
+const shouldCover = (ad, box) => {
+  const w = Number(ad.width);
+  const h = Number(ad.height);
+  if (!w || !h || !box.width || !box.height) return false;
+  const ratio = (w / h) / (box.width / box.height);
+  return Math.abs(Math.log(ratio)) <= Math.log(1 + AD_COVER_TOLERANCE);
+};
+
 const AdSlideshow = ({ ads, className = '' }) => {
   const [index, setIndex] = useState(0);
+  const [boxRef, box] = useBoxSize();
   useEffect(() => {
     if (ads.length <= 1) return undefined;
     const timer = window.setInterval(() => setIndex((current) => (current + 1) % ads.length), AD_INTERVAL_MS);
@@ -126,15 +155,30 @@ const AdSlideshow = ({ ads, className = '' }) => {
   const safeIndex = ads.length ? index % ads.length : 0;
 
   return (
-    <div className={`relative h-full w-full overflow-hidden bg-black ${className}`}>
-      {ads.map((ad, i) => (
-        <img
-          key={ad.id}
-          src={ad.imageDataUrl}
-          alt=""
-          className={`absolute inset-0 h-full w-full object-contain transition-opacity duration-700 motion-reduce:transition-none ${i === safeIndex ? 'opacity-100' : 'opacity-0'}`}
-        />
-      ))}
+    <div ref={boxRef} className={`relative h-full w-full overflow-hidden bg-white ${className}`}>
+      {ads.map((ad, i) => {
+        const cover = shouldCover(ad, box);
+        return (
+          <div
+            key={ad.id}
+            className={`absolute inset-0 transition-opacity duration-700 motion-reduce:transition-none ${i === safeIndex ? 'opacity-100' : 'opacity-0'}`}
+          >
+            {!cover ? (
+              <img
+                src={ad.imageDataUrl}
+                alt=""
+                aria-hidden="true"
+                className="absolute inset-0 h-full w-full scale-110 object-cover blur-2xl"
+              />
+            ) : null}
+            <img
+              src={ad.imageDataUrl}
+              alt=""
+              className={`absolute inset-0 h-full w-full ${cover ? 'object-cover' : 'object-contain'}`}
+            />
+          </div>
+        );
+      })}
     </div>
   );
 };
