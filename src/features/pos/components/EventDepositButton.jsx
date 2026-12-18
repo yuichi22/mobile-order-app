@@ -398,7 +398,7 @@ const EventDepositButton = ({ storeId, mode = 'order', className = '', iconSize 
   return (
     <>
       <button type="button" onClick={() => setOpen(true)} className={className}>
-        <CalendarDays size={iconSize} />
+        <CalendarDays size={iconSize} className="shrink-0" />
         イベント入金
       </button>
       {open && (
