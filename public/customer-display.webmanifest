@@ -1,0 +1,10 @@
+{
+  "name": "お客様モニター",
+  "short_name": "お客様モニター",
+  "display": "standalone",
+  "background_color": "#F9FAFB",
+  "theme_color": "#F9FAFB",
+  "icons": [
+    { "src": "/akuto%20icon.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

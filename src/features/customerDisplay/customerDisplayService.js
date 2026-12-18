@@ -5,7 +5,7 @@
 //   お客様モニター端末 → 同じ doc を購読して表示する（別の端末・ブラウザでよい）
 // モニターは数分おきに monitorSeenAt を書く。レジは「最近モニターが見ている」ときだけ書くので、
 // モニターを置いていない店では書き込みが発生しない。
-// 端末の役割（レジ / お客様モニター）は端末ごとなので localStorage に置く（レジ選択と同じ）。
+// どのレジのモニターかは URL（/display?register=…）で決める。
 import {
   collection,
   deleteDoc,
@@ -35,39 +35,14 @@ const MAX_ITEMS = 40;
 const PUBLISH_DEBOUNCE_MS = 200;
 
 // ---------------------------------------------------------------------------
-// 端末の役割（この端末をお客様モニターにするか）
+// モニターの URL（/display?register=<レジID>）。端末に何も保存せず、URL で開き分ける。
 // ---------------------------------------------------------------------------
 
 const storageKey = (storeId, suffix) => `akuto:${storeId || 'default'}:${suffix}`;
 
-export const getDeviceDisplayConfig = (storeId) => {
-  if (typeof window === 'undefined' || !storeId) return null;
-  try {
-    const raw = window.localStorage.getItem(storageKey(storeId, 'customerDisplay'));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || parsed.enabled !== true || !parsed.registerId) return null;
-    return { enabled: true, registerId: String(parsed.registerId) };
-  } catch {
-    return null;
-  }
-};
-
-export const setDeviceDisplayConfig = (storeId, config) => {
-  if (typeof window === 'undefined' || !storeId) return;
-  try {
-    if (!config || !config.enabled) {
-      window.localStorage.removeItem(storageKey(storeId, 'customerDisplay'));
-    } else {
-      window.localStorage.setItem(
-        storageKey(storeId, 'customerDisplay'),
-        JSON.stringify({ enabled: true, registerId: String(config.registerId || DEFAULT_REGISTER_ID) })
-      );
-    }
-  } catch {
-    // localStorage が使えない環境では保存しない
-  }
-};
+export const buildCustomerDisplayUrl = (registerId) => (
+  `${CUSTOMER_DISPLAY_PATH}?register=${encodeURIComponent(registerId || DEFAULT_REGISTER_ID)}`
+);
 
 const getActiveRegisterId = (storeId) => {
   if (typeof window === 'undefined') return DEFAULT_REGISTER_ID;

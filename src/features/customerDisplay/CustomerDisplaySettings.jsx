@@ -1,17 +1,16 @@
 // 基本設定 → レジ設定 の「お客様モニター」欄。
 // この端末をお客様モニターに切り替える操作（端末ごと）と、iPad で流す広告画像の管理（店舗共通）。
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Eye, EyeOff, ImagePlus, MonitorSmartphone, Trash2 } from 'lucide-react';
 
 import { appConfirm } from '../../shared/components/feedback/AppConfirmDialog';
 import { getActiveRegisterContext } from '../pos/utils/registerContext';
 import {
   CUSTOMER_DISPLAY_MODE_NAME,
-  CUSTOMER_DISPLAY_PATH,
   addCustomerDisplayAd,
+  buildCustomerDisplayUrl,
   compressAdImage,
   deleteCustomerDisplayAd,
-  setDeviceDisplayConfig,
   subscribeCustomerDisplayAds,
   updateCustomerDisplayAd
 } from './customerDisplayService';
@@ -43,20 +42,21 @@ const CustomerDisplaySettings = ({ storeId, registers = [], departments }) => {
     );
   }, [storeId]);
 
-  const registerName = useMemo(
-    () => registers.find((register) => register.id === registerId)?.name || '',
-    [registers, registerId]
-  );
+  const monitorPath = buildCustomerDisplayUrl(registerId);
+  const monitorUrl = typeof window === 'undefined' ? monitorPath : `${window.location.origin}${monitorPath}`;
 
-  const startMonitor = async () => {
+  const openMonitor = () => {
     if (!registerId) return;
-    const ok = await appConfirm(
-      `「${registerName}」のお会計を、この端末に表示します。レジに戻すときは、モニター右上の歯車から「この端末をレジに戻す」を押してください。`,
-      { title: `この端末を${CUSTOMER_DISPLAY_MODE_NAME}にしますか？`, okLabel: 'モニターにする' }
-    );
-    if (!ok) return;
-    setDeviceDisplayConfig(storeId, { enabled: true, registerId });
-    window.location.assign(CUSTOMER_DISPLAY_PATH);
+    window.location.assign(monitorPath);
+  };
+
+  const copyUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(monitorUrl);
+      setMessage('URL をコピーしました。');
+    } catch {
+      setMessage('コピーできませんでした。URL を長押ししてコピーしてください。');
+    }
   };
 
   const handleFiles = async (event) => {
@@ -133,8 +133,7 @@ const CustomerDisplaySettings = ({ storeId, registers = [], departments }) => {
         <div>
           <h3 className="text-sm font-black text-gray-900">{CUSTOMER_DISPLAY_MODE_NAME}</h3>
           <p className="mt-1 text-xs font-bold leading-relaxed text-gray-500">
-            この端末を、お客様に合計・お預かり・おつりを見せる画面にします。iPhone は金額だけ、iPad はお会計していない間に下の広告画像を流します。
-            アプリではなく Safari でログインして使えます。
+            お客様に合計・お預かり・おつりを見せる画面です。レジごとに専用の URL があり、お客様側に置く iPhone/iPad の Safari でその URL を開くだけで使えます（アプリは不要）。iPhone は金額だけ、iPad はお会計していない間に下の広告画像を流します。
           </p>
         </div>
       </div>
@@ -154,17 +153,29 @@ const CustomerDisplaySettings = ({ storeId, registers = [], departments }) => {
         </div>
         <button
           type="button"
-          onClick={startMonitor}
+          onClick={openMonitor}
           disabled={!registerId}
           className="flex h-12 items-center justify-center rounded-2xl bg-gray-900 px-5 text-sm font-black text-white transition active:scale-95 disabled:opacity-50"
         >
-          この端末を{CUSTOMER_DISPLAY_MODE_NAME}にする
+          お客様モニターのURLへ移動
         </button>
       </div>
 
+      <div className="mt-3 flex items-center gap-2 rounded-2xl bg-white px-4 py-2">
+        <p className="min-w-0 flex-1 truncate text-sm font-bold text-gray-700 tabular-nums select-all">{monitorUrl}</p>
+        <button
+          type="button"
+          onClick={copyUrl}
+          className="flex h-11 shrink-0 items-center justify-center rounded-xl px-3 text-sm font-black text-gray-700 hover:bg-gray-100"
+        >
+          コピー
+        </button>
+      </div>
+      {message ? <p className="mt-2 text-xs font-bold text-gray-900">{message}</p> : null}
+
       <ul className="mt-3 space-y-1 text-xs font-bold leading-relaxed text-gray-500">
-        <li>・レジ側は今までどおり「この端末で使う」レジで会計します。同じレジを選んだモニターに表示されます。</li>
-        <li>・モニターの Safari で共有ボタン →「ホーム画面に追加」すると、次からアドレスバーの無い全画面で開きます。</li>
+        <li>・レジ側は今までどおり「この端末で使う」レジで会計します。そのレジの URL を開いたモニターに表示されます。</li>
+        <li>・全画面で使うときは、モニターの URL を開いたまま共有ボタン →「ホーム画面に追加」し、ホーム画面のアイコンから開いてください。アドレスバーも閉じるボタンも出ません。</li>
         <li>・お客様に触られたくないときは、iPhone/iPad の「アクセスガイド」（設定 → アクセシビリティ）で画面を固定できます。</li>
       </ul>
 
@@ -188,7 +199,6 @@ const CustomerDisplaySettings = ({ storeId, registers = [], departments }) => {
           <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={handleFiles} />
         </div>
 
-        {message ? <p className="mt-3 text-xs font-bold text-gray-900">{message}</p> : null}
         {adsError ? <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">{adsError}</p> : null}
 
         {ads.length === 0 ? (

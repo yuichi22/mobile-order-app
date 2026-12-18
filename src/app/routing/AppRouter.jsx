@@ -1,6 +1,6 @@
 ﻿import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 
 import { useAuth } from '../providers/useAuth';
 import AppLoading from '../../shared/components/feedback/AppLoading';
@@ -22,13 +22,7 @@ import {
   loadMobileMode,
   saveMobileMode
 } from '../../shared/utils/mobileDeviceMode';
-import { CUSTOMER_DISPLAY_PATH, getDeviceDisplayConfig } from '../../features/customerDisplay/customerDisplayService';
-
-const ENTRY_PARAMS = ['mode', 'app', 'session', 'start_table', 'admin_tab', 'action'];
-const hasExplicitEntryParam = (search) => {
-  const params = new URLSearchParams(search || '');
-  return ENTRY_PARAMS.some((key) => params.has(key));
-};
+import { CUSTOMER_DISPLAY_PATH } from '../../features/customerDisplay/customerDisplayService';
 
 const loadLoginPage = () => import('../../features/auth/pages/LoginPage');
 const loadRegisterPage = () => import('../../features/auth/pages/RegisterPage');
@@ -394,7 +388,7 @@ const AppRouter = () => {
     if (!currentUser || currentUser.isAnonymous) {
       return (
         <Suspense fallback={<RouteLoader />}>
-          <LoginPage redirectTo={CUSTOMER_DISPLAY_PATH} />
+          <LoginPage redirectTo={`${CUSTOMER_DISPLAY_PATH}${location.search || ''}`} />
         </Suspense>
       );
     }
@@ -548,11 +542,6 @@ const AppRouter = () => {
         <LoginPage />
       </Suspense>
     );
-  }
-
-  // お客様モニターに設定した端末は、トップを開き直してもモニターへ戻す(URL にモード指定があるときは従う)。
-  if (location.pathname === '/' && !hasExplicitEntryParam(location.search) && getDeviceDisplayConfig(activeStoreId)) {
-    return <Navigate to={CUSTOMER_DISPLAY_PATH} replace />;
   }
 
     switch (effectiveMode) {

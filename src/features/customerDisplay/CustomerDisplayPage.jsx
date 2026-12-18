@@ -2,7 +2,7 @@
 // iPhone などの小さい画面は金額だけ。iPad など大きい画面は、お会計していない間に広告画像を流す。
 // アプリではなくブラウザ（Safari）でログインして開く前提。iOS の版に左右されない。
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Maximize, Settings, X } from 'lucide-react';
+import { Settings, X } from 'lucide-react';
 
 import { useStoreSettings } from '../store/hooks';
 import { getAvailableRegisters } from '../pos/utils/registerContext';
@@ -11,8 +11,7 @@ import {
   CUSTOMER_DISPLAY_MODE_NAME,
   MONITOR_HEARTBEAT_MS,
   PAID_HOLD_MS,
-  getDeviceDisplayConfig,
-  setDeviceDisplayConfig,
+  buildCustomerDisplayUrl,
   subscribeCustomerDisplay,
   subscribeCustomerDisplayAds,
   touchMonitorHeartbeat
@@ -84,9 +83,19 @@ const useStandaloneMeta = (title) => {
     put('mobile-web-app-capable', 'yes');
     put('apple-mobile-web-app-status-bar-style', 'black-translucent');
     put('apple-mobile-web-app-title', title);
+    // ホーム画面から開くときアドレスバーも閉じるボタンも出さない（display: standalone）。
+    // start_url を書かないので、追加したときの URL（どのレジか）で開く。
+    let manifest = null;
+    if (!document.querySelector('link[rel="manifest"]')) {
+      manifest = document.createElement('link');
+      manifest.rel = 'manifest';
+      manifest.href = '/customer-display.webmanifest';
+      document.head.appendChild(manifest);
+    }
     const prevTitle = document.title;
     document.title = title;
     return () => {
+      manifest?.remove();
       added.forEach((meta) => meta.remove());
       document.title = prevTitle;
     };
@@ -97,24 +106,6 @@ const isStandalone = () => (
   (typeof window !== 'undefined' && window.matchMedia?.('(display-mode: standalone)').matches)
   || (typeof navigator !== 'undefined' && navigator.standalone === true)
 );
-
-const fullscreenSupported = () => {
-  if (typeof document === 'undefined') return false;
-  const el = document.documentElement;
-  return Boolean(el.requestFullscreen || el.webkitRequestFullscreen);
-};
-
-const isFullscreenNow = () => Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-
-const requestFullscreen = () => {
-  const el = document.documentElement;
-  try {
-    const result = el.requestFullscreen ? el.requestFullscreen() : el.webkitRequestFullscreen?.();
-    if (result?.catch) result.catch(() => {});
-  } catch {
-    // 対応していない端末では何もしない
-  }
-};
 
 // 表示する状態を決める（会計完了は一定時間で、放置されたカートは古くなったら消す）。
 const resolveScreen = (screen, now) => {
@@ -295,7 +286,7 @@ const CompactCart = ({ screen, accent }) => {
   );
 };
 
-const MonitorMenu = ({ registerName, onClose, onExit, canFullscreen, standalone }) => (
+const MonitorMenu = ({ registerName, onClose, standalone }) => (
   <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6" onClick={onClose}>
     <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-sm" onClick={(event) => event.stopPropagation()}>
       <div className="mb-4 flex items-start justify-between gap-3">
@@ -308,29 +299,39 @@ const MonitorMenu = ({ registerName, onClose, onExit, canFullscreen, standalone 
         </button>
       </div>
       <div className="space-y-3">
-        {canFullscreen ? (
-          <button
-            type="button"
-            onClick={() => { requestFullscreen(); onClose(); }}
-            className="flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-gray-900 text-base font-black text-white"
-          >
-            <Maximize size={18} strokeWidth={1.5} />
-            全画面にする
-          </button>
-        ) : null}
         {!standalone ? (
           <p className="rounded-2xl bg-gray-50 px-4 py-3 text-sm font-bold leading-relaxed text-gray-500">
-            Safari の共有ボタン →「ホーム画面に追加」で、次からはアドレスバーの無い全画面で開けます。
+            全画面で使うときは、この画面のまま共有ボタン →「ホーム画面に追加」を押し、ホーム画面のアイコンから開いてください。アドレスバーも閉じるボタンも出ません。
           </p>
         ) : null}
         <button
           type="button"
-          onClick={onExit}
+          onClick={() => window.location.assign('/')}
           className="flex h-14 w-full items-center justify-center rounded-2xl bg-gray-100 text-base font-black text-gray-900"
         >
-          この端末をレジに戻す
+          レジの画面へ
         </button>
       </div>
+    </div>
+  </div>
+);
+
+const RegisterPicker = ({ registers }) => (
+  <div className="flex min-h-screen flex-col items-center justify-center gap-6 bg-gray-50 p-6 text-center">
+    <div>
+      <p className="text-xl font-black text-gray-900">どのレジの{CUSTOMER_DISPLAY_MODE_NAME}にしますか</p>
+      <p className="mt-2 text-sm font-bold text-gray-500">選んだレジのお会計を、この画面に表示します。</p>
+    </div>
+    <div className="flex w-full max-w-sm flex-col gap-3">
+      {registers.map((register) => (
+        <a
+          key={register.id}
+          href={buildCustomerDisplayUrl(register.id)}
+          className="flex h-14 items-center justify-center rounded-2xl border-2 border-gray-200 bg-white text-base font-black text-gray-900 hover:border-gray-300"
+        >
+          {register.name}
+        </a>
+      ))}
     </div>
   </div>
 );
@@ -366,8 +367,10 @@ export const CustomerDisplayBody = ({ screen, ads = [], compact, accent, storeNa
 
 export const CustomerDisplayPage = ({ storeId }) => {
   const { settings } = useStoreSettings(storeId);
-  const config = useMemo(() => getDeviceDisplayConfig(storeId), [storeId]);
-  const registerId = config?.registerId || '';
+  // どのレジのモニターかは URL の ?register= で決める（端末には何も保存しない）
+  const registerId = useMemo(() => (
+    typeof window === 'undefined' ? '' : (new URLSearchParams(window.location.search).get('register') || '').trim()
+  ), []);
   const { width, height } = useViewport();
   const compact = Math.min(width, height) < 600;
   const accent = settings?.customerThemeColor || DEFAULT_ACCENT;
@@ -377,16 +380,16 @@ export const CustomerDisplayPage = ({ storeId }) => {
   const [ads, setAds] = useState([]);
   const [now, setNow] = useState(() => Date.now());
   const [menuOpen, setMenuOpen] = useState(false);
-  const [fullscreen, setFullscreen] = useState(() => (typeof document !== 'undefined' ? isFullscreenNow() : false));
   const standalone = isStandalone();
 
   useWakeLock();
   useStandaloneMeta(CUSTOMER_DISPLAY_MODE_NAME);
 
-  const registerName = useMemo(() => {
-    const registers = getAvailableRegisters(settings?.registers, settings?.departments);
-    return registers.find((register) => register.id === registerId)?.name || registerId;
-  }, [registerId, settings?.registers, settings?.departments]);
+  const registers = useMemo(
+    () => getAvailableRegisters(settings?.registers, settings?.departments),
+    [settings?.registers, settings?.departments]
+  );
+  const registerName = registers.find((register) => register.id === registerId)?.name || registerId;
 
   useEffect(() => {
     if (!storeId || !registerId) return undefined;
@@ -437,42 +440,12 @@ export const CustomerDisplayPage = ({ storeId }) => {
     return () => window.clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    const onChange = () => setFullscreen(isFullscreenNow());
-    document.addEventListener('fullscreenchange', onChange);
-    document.addEventListener('webkitfullscreenchange', onChange);
-    return () => {
-      document.removeEventListener('fullscreenchange', onChange);
-      document.removeEventListener('webkitfullscreenchange', onChange);
-    };
-  }, []);
-
-  const exitMonitor = () => {
-    setDeviceDisplayConfig(storeId, null);
-    window.location.replace('/?mode=admin&admin_tab=settings');
-  };
-
-  if (!config) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-gray-50 p-6 text-center">
-        <p className="text-xl font-black text-gray-900">この端末は{CUSTOMER_DISPLAY_MODE_NAME}に設定されていません</p>
-        <p className="max-w-md text-sm font-bold leading-relaxed text-gray-500">
-          設定 → 基本設定 → レジ設定 の「{CUSTOMER_DISPLAY_MODE_NAME}」で、連動するレジを選んでください。
-        </p>
-        <button
-          type="button"
-          onClick={() => window.location.replace('/?mode=admin&admin_tab=settings')}
-          className="h-14 rounded-2xl bg-gray-900 px-6 text-base font-black text-white"
-        >
-          設定を開く
-        </button>
-      </div>
-    );
+  if (!registerId) {
+    return <RegisterPicker registers={registers} />;
   }
 
   const screen = resolveScreen(docData?.screen, now);
   const hasAds = !compact && ads.length > 0; // iPhone では広告を出さない（読まない）
-  const showFullscreenHint = !compact && !fullscreen && !standalone && fullscreenSupported();
 
   const body = (
     <CustomerDisplayBody
@@ -503,17 +476,6 @@ export const CustomerDisplayPage = ({ storeId }) => {
         </div>
       ) : null}
 
-      {showFullscreenHint ? (
-        <button
-          type="button"
-          onClick={requestFullscreen}
-          className="absolute bottom-4 left-4 flex h-11 items-center gap-2 rounded-full bg-white/90 px-4 text-sm font-bold text-gray-700 shadow-sm"
-        >
-          <Maximize size={16} strokeWidth={1.5} />
-          全画面にする
-        </button>
-      ) : null}
-
       {/* スタッフ用の設定ボタン。お客様の目に付かないよう薄く */}
       <button
         type="button"
@@ -529,8 +491,6 @@ export const CustomerDisplayPage = ({ storeId }) => {
         <MonitorMenu
           registerName={registerName}
           onClose={() => setMenuOpen(false)}
-          onExit={exitMonitor}
-          canFullscreen={fullscreenSupported() && !fullscreen}
           standalone={standalone}
         />
       ) : null}
