@@ -32,6 +32,7 @@ import LabelPrinterSettingsSection from './LabelPrinterSettingsSection';
 import { httpsCallable } from 'firebase/functions';
 import { functionsApi } from '../../../../shared/api/firebase/client';
 import CardTerminalModal from './CardTerminalModal';
+import CustomerDisplaySettings from '../../../customerDisplay/CustomerDisplaySettings';
 import {
   REGISTER_MODE_OPTIONS,
   buildInitialDepartments,
@@ -1053,6 +1054,12 @@ const confirmDeleteCookingCategory = () => {
             レジを追加
           </button>
         </div>
+
+        <CustomerDisplaySettings
+          storeId={storeId}
+          registers={registerDrafts}
+          departments={departmentDrafts}
+        />
       </div>
 
       {showAddRegisterModal && (
