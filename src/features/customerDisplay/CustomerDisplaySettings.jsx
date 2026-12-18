@@ -184,7 +184,7 @@ const CustomerDisplaySettings = ({ storeId, registers = [], departments }) => {
           <div>
             <h4 className="text-sm font-black text-gray-900">広告画像（iPad）</h4>
             <p className="mt-1 text-xs font-bold leading-relaxed text-gray-500">
-              お会計していない間は全画面で、お会計中は左側に 8 秒ずつ切り替えて流します。横長（4:3）の画像がきれいに収まります。店舗の全モニター共通です。
+              お会計していない間は全画面で、お会計中は左側に 8 秒ずつ切り替えて流します。枠と縦横比が近い画像は枠いっぱいに、違う画像は全体を見せて余白をぼかした同じ画像で埋めます（全画面は横 4:3、お会計中の左側は縦 4:5 くらい）。店舗の全モニター共通です。
             </p>
           </div>
           <button
