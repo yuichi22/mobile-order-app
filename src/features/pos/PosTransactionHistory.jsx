@@ -3554,42 +3554,39 @@ export const PosTransactionHistory = ({
           </div>
         )}
 
-        {filter !== 'hold' && filter !== 'groom' && !listLoading && displayTickets.length === 0 && (
-          <div className="flex flex-col items-center gap-3 py-12 text-center text-gray-500">
-            <div className={`flex h-14 w-14 items-center justify-center rounded-2xl ${
-              filter === 'paid' && paidPaymentFilter === 'cash'
-                ? 'bg-gray-900 text-white shadow-sm'
-                : filter === 'paid' && paidPaymentFilter === 'card'
-                  ? 'bg-[#2563EB]/10 text-[#1D4ED8]'
-                  : filter === 'paid' && paidPaymentFilter === 'qr'
-                    ? 'bg-[#9333EA]/10 text-[#7E22CE]'
-                    : filter === 'paid'
-                      ? 'bg-gray-100 text-gray-900'
-                      : 'bg-gray-100 text-gray-500'
-            }`}>
-              <Filter size={28} />
+        {filter !== 'hold' && filter !== 'groom' && !listLoading && displayTickets.length === 0 && (() => {
+          // 空の表示は保留・予約会計と同じ形（大きなアイコン＋一文＋補足）。
+          const paymentLabel = { cash: '現金', card: 'カード', qr: 'QR' }[paidPaymentFilter] || '';
+          const dateLabel = selectedPaidDate
+            ? `${Number(selectedPaidDate.split('-')[1])}/${Number(selectedPaidDate.split('-')[2])}(${paidDateWeekLabel})`
+            : '';
+          let Icon = Filter;
+          let title = '該当する履歴はありません';
+          let note = '';
+          if (searchMode) {
+            Icon = Search;
+            title = '検索に一致する伝票はありません';
+          } else if (filter === 'paid') {
+            Icon = CheckCircle2;
+            title = paymentLabel ? `${paymentLabel}の会計済み伝票はありません` : '会計済みの伝票はありません';
+            note = dateLabel ? `${dateLabel} の会計` : '';
+          } else if (filter === 'cancelled') {
+            Icon = XCircle;
+            title = '取消・返品の履歴はありません';
+            note = dateLabel ? `${dateLabel} の取消・返品` : '';
+          } else if (filter === 'unpaid') {
+            title = '未会計の伝票はありません';
+          }
+          return (
+            <div className="flex h-full flex-col items-center justify-center text-center text-gray-300">
+              <Icon size={56} strokeWidth={1.5} />
+              <p className="mt-3 text-sm font-black">{title}</p>
+              {note && (
+                <p className="mt-1 text-xs font-bold text-gray-300">{note}</p>
+              )}
             </div>
-            <p className={`rounded-full px-4 py-2 text-sm font-black ${
-              filter === 'paid' && paidPaymentFilter === 'cash'
-                ? 'bg-gray-900 text-white shadow-sm'
-                : filter === 'paid' && paidPaymentFilter === 'card'
-                  ? 'bg-[#2563EB]/10 text-[#1D4ED8]'
-                  : filter === 'paid' && paidPaymentFilter === 'qr'
-                    ? 'bg-[#9333EA]/10 text-[#7E22CE]'
-                    : filter === 'paid'
-                      ? 'bg-gray-100 text-gray-900'
-                      : 'bg-gray-100 text-gray-500'
-            }`}>
-              {filter === 'paid'
-                ? selectedPaidDate
-                  ? '選択した日付・支払い方法の会計済み伝票がありません'
-                  : '選択した支払い方法の会計済み伝票がありません'
-                : filter === 'cancelled' && selectedPaidDate
-                  ? '選択した日付の取消履歴がありません'
-                  : '該当する履歴がありません'}
-            </p>
-          </div>
-        )}
+          );
+        })()}
 
         {filter !== 'hold' && filter !== 'groom' && !listLoading && displayTickets.map((ticket) => {
           const isExpanded = expandedTicketIds.has(ticket.id);
