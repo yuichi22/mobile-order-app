@@ -311,11 +311,15 @@ const AnalyticsDashboard = ({ mode = 'analytics' }) => {
 
   // チャネル(店舗/EC/全体)で先に絞る。department帰属が salesChannel を消す(departmentAttribution)ため、
   // チャネル→部門の順で適用する。EC(shopify)判定は正規化時に付与した salesChannel を使う。
+  // 飲食（registerMode order）を見ている時は販売チャネルを出さない（EC は物販の売上のため。2026-12-18 石原さん）。
+  // 出していない時は絞らない（EC を選んだまま飲食へ移っても空にならないように）。
+  const channelHidden = isPosDepartmentView || selectedDepartment?.registerMode === 'order';
+  const effectiveChannel = channelHidden ? 'all' : selectedChannel;
   const channelFilteredOrders = useMemo(() => {
-    if (selectedChannel === 'ec') return orders.filter((record) => record?.salesChannel === 'shopify');
-    if (selectedChannel === 'pos') return orders.filter((record) => record?.salesChannel !== 'shopify');
+    if (effectiveChannel === 'ec') return orders.filter((record) => record?.salesChannel === 'shopify');
+    if (effectiveChannel === 'pos') return orders.filter((record) => record?.salesChannel !== 'shopify');
     return orders;
-  }, [orders, selectedChannel]);
+  }, [orders, effectiveChannel]);
 
   // EC売上が期間内に存在する時だけチャネルトグルのEC欄を出す(単一チャネル店の混乱防止)。
   const hasEcData = useMemo(
@@ -407,7 +411,7 @@ const AnalyticsDashboard = ({ mode = 'analytics' }) => {
           activeRegister={activeRegister}
           selectedChannel={selectedChannel}
           setSelectedChannel={setSelectedChannel}
-          showEcChannel={hasEcData && !isPosDepartmentView}
+          showEcChannel={hasEcData && !channelHidden}
         >
           {period === 'custom' && (
             <CustomRangePicker
