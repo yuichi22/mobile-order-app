@@ -11,6 +11,7 @@ import {
   Settings
 } from 'lucide-react';
 import { DatePanel, MonthPanel } from '../../../../shared/components/akuto/DateField';
+import { useAnalyticsEmbed } from '../embed/analyticsEmbedContext';
 
 const formatDailyLabel = (date) => {
   const target = new Date(date || new Date());
@@ -115,6 +116,7 @@ const AnalyticsToolbar = ({
   setSelectedChannel,
   showEcChannel = false
 }) => {
+  const embed = useAnalyticsEmbed();
   const [pickerOpen, setPickerOpen] = useState(false);
 
   const handlePrint = () => {
@@ -193,8 +195,8 @@ const AnalyticsToolbar = ({
             全体
           </button>
 
-          {/* 自部門に戻る（自部門/全体以外を表示中のみ） */}
-          {!isOwnDepartmentView && activeDepartment?.id && (
+          {/* 自部門に戻る（自部門/全体以外を表示中のみ。ポータルに埋め込んだ閲覧専用の画面では出さない） */}
+          {!embed && !isOwnDepartmentView && activeDepartment?.id && (
             <button
               type="button"
               onClick={() => setSelectedDepartmentId(activeDepartment.id)}
