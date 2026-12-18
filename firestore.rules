@@ -219,6 +219,18 @@ service cloud.firestore {
         allow write: if isPlatformAdmin() || isStoreManager(storeId);
       }
 
+      // お客様モニター: レジが「今のお会計」を書き、モニター端末(店のメンバーでログイン)が読む。
+      // モニターは見ている印(monitorSeenAt)を書く。中身は会計中の明細と金額だけ。
+      match /customerDisplays/{registerId} {
+        allow read, write: if isPlatformAdmin() || isStoreStaff(storeId);
+      }
+
+      // お客様モニター(iPad)で流す広告画像。読むのはモニター(店のメンバー)、変えるのは店長以上。
+      match /customerDisplayAds/{adId} {
+        allow read: if isPlatformAdmin() || isStoreStaff(storeId);
+        allow write: if isPlatformAdmin() || isStoreManager(storeId);
+      }
+
       // POSレジの共有設定(お気に入り商品など)。レジ担当(staff)が編集できる軽量データ。
       match /posShared/{documentId} {
         allow read: if true;

@@ -50,6 +50,7 @@ const loadAnalyticsPage = () => import('./Analytics/pages/AnalyticsPage');
 const loadStoreSettingsPage = () => import('./settings/pages/StoreSettingsPage');
 const loadPosHomePage = () => import('../pos/pages/PosHomePage');
 import { useCrmMember } from '../pos/hooks/useCrmMember';
+import { publishCustomerDisplayPaid } from '../customerDisplay/customerDisplayService';
 
 const loadPosRegisterPage = () => import('../pos/pages/PosRegisterPage');
 const loadPosReceiptPage = () => import('../pos/pages/PosReceiptPage');
@@ -365,6 +366,9 @@ const AdminApp = ({ onBack, onSwitchToKitchen, onSwitchToServe }) => {
     }
 
     setPaymentResultToast(payload);
+
+    // お客様モニターに合計・お預かり・おつりを出す(モニターが無い店では何も書かない)。
+    publishCustomerDisplayPaid(storeId, payload);
 
     // 会計完了でキャッシュドロワーを開く【10-17】。会計結果はこの通知に一本化されている(旧完了画面 PosReceipt は
     // 表示されない)ため、ここで開く。開く条件はレシート設定の「ドロワーを開く」(すべて/現金を含む会計だけ)。

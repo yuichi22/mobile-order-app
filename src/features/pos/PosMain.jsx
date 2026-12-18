@@ -53,6 +53,7 @@ import { getActiveStocktake, applyStocktakeSaleAdjustment } from '../inventory/s
 import { getAuth } from 'firebase/auth';
 import { buildRecheckoutCartItems, buildRecheckoutDiscount, buildRecheckoutPointsItem } from './corrections/recheckoutModel';
 import { findGlassesSalesArea } from './utils/glassesSalesArea';
+import { publishCustomerDisplayCart } from '../customerDisplay/customerDisplayService';
 import { addToCartLines, applyDiscountToCartLines, baseLineId, clearDiscountInCartLines, findPlainLine } from './utils/cartLineSplit';
 
 const TAKEOUT_PAYMENT_METHOD_OPTIONS = [
@@ -1050,6 +1051,23 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
     ? getSplitActionLabel(takeoutPaymentSplit.otherMethod)
     : (selectedTakeoutPaymentMethodOption?.buttonLabel || '支払い方法を選択してください');
   const takeoutPaymentActionClassName = selectedTakeoutPaymentMethodOption?.actionClassName || 'bg-gray-300 text-gray-500';
+
+  // お客様モニターへ今のカートを送る(モニターが無い店では何も書かない)。
+  useEffect(() => {
+    if (!storeId) return;
+    publishCustomerDisplayCart(storeId, {
+      lines: takeoutCartLineFigures.map(({ item, figures }) => ({
+        name: item.name,
+        quantity: item.quantity,
+        amount: Number(figures.includedNet ?? figures.includedRaw ?? 0),
+        discount: Number(figures.discountMoney || 0)
+      })),
+      subtotal: takeoutCartRawTotal,
+      discount: Math.max(0, Number(takeoutCartRawTotal || 0) - Number(takeoutCartTotal || 0)),
+      total: takeoutCartTotal,
+      received: takeoutPaymentAmount
+    });
+  }, [storeId, takeoutCartLineFigures, takeoutCartRawTotal, takeoutCartTotal, takeoutPaymentAmount]);
 
   const addTakeoutCartItem = (menuItem) => {
     if (!menuItem?.id) return;

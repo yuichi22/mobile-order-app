@@ -1,4 +1,5 @@
 ﻿import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { publishCustomerDisplayCart } from '../../customerDisplay/customerDisplayService';
 import { collection, doc, getDoc, getDocs, increment, onSnapshot, query, serverTimestamp, where, writeBatch } from 'firebase/firestore';
 
 import { getActiveRegisterContext } from '../utils/registerContext';
@@ -1126,6 +1127,22 @@ export const PosRegister = ({ sessionId, onBack, onComplete, onPaymentResult, on
     const paid = Number(paymentAmount) || 0;
     return Math.max(0, paid - totalAmount);
   }, [paymentAmount, totalAmount]);
+
+  // お客様モニターへ今の会計対象を送る(モニターが無い店では何も書かない)。
+  useEffect(() => {
+    if (!storeId) return;
+    publishCustomerDisplayCart(storeId, {
+      lines: (consolidatedItems || []).map((item) => ({
+        name: item.name,
+        quantity: item.quantity,
+        amount: Number(item.totalPrice || 0)
+      })),
+      subtotal: rawTotalAmount,
+      discount: Math.max(0, Number(rawTotalAmount || 0) - Number(totalAmount || 0)),
+      total: totalAmount,
+      received: paymentAmount
+    });
+  }, [storeId, consolidatedItems, rawTotalAmount, totalAmount, paymentAmount]);
 
   // 割引・金券・売掛で支払額が0になった会計。支払い方法の選択は不要になり、
   // 「会計を確定」ボタン1つで確定する(内部的には売掛系(credit)として記録=従来の全額売掛と同じ)。

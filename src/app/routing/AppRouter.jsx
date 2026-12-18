@@ -1,6 +1,6 @@
 ﻿import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 
 import { useAuth } from '../providers/useAuth';
 import AppLoading from '../../shared/components/feedback/AppLoading';
@@ -22,6 +22,13 @@ import {
   loadMobileMode,
   saveMobileMode
 } from '../../shared/utils/mobileDeviceMode';
+import { CUSTOMER_DISPLAY_PATH, getDeviceDisplayConfig } from '../../features/customerDisplay/customerDisplayService';
+
+const ENTRY_PARAMS = ['mode', 'app', 'session', 'start_table', 'admin_tab', 'action'];
+const hasExplicitEntryParam = (search) => {
+  const params = new URLSearchParams(search || '');
+  return ENTRY_PARAMS.some((key) => params.has(key));
+};
 
 const loadLoginPage = () => import('../../features/auth/pages/LoginPage');
 const loadRegisterPage = () => import('../../features/auth/pages/RegisterPage');
@@ -41,12 +48,14 @@ const loadStaffOrderPage = () => import('../../features/staff-order/pages/StaffO
 const loadStocktakePage = () => import('../../features/inventory/pages/StocktakePage');
 const loadMobileTagRegisterPage = () => import('../../features/mobile/pages/MobileTagRegisterPage');
 const loadCoreSsoPage = () => import('../../features/auth/pages/CoreSsoPage');
+const loadCustomerDisplayPage = () => import('../../features/customerDisplay/CustomerDisplayPage');
 
 const ServePage = lazyWithRetry(loadServePage, 'serve-page');
 const StaffOrderPage = lazyWithRetry(loadStaffOrderPage, 'staff-order-page');
 const StocktakePage = lazyWithRetry(loadStocktakePage, 'stocktake-page');
 const MobileTagRegisterPage = lazyWithRetry(loadMobileTagRegisterPage, 'mobile-tag-register-page');
 const CoreSsoPage = lazyWithRetry(loadCoreSsoPage, 'core-sso-page');
+const CustomerDisplayPage = lazyWithRetry(loadCustomerDisplayPage, 'customer-display-page');
 
 const LoginPage = lazyWithRetry(loadLoginPage, 'login-page');
 const RegisterPage = lazyWithRetry(loadRegisterPage, 'register-page');
@@ -179,7 +188,10 @@ const AppRouter = () => {
   }), [normalizedRole, posOnlyContract]);
   const isStaffOrderPath = location.pathname === '/staff-order';
   const mobileCurrentMode = isStaffOrderPath ? 'staffOrder' : effectiveMode;
+  // お客様モニター(/display)はスマホでも端末幅のまま全画面で出す(切り替えボタン・PC幅表示を出さない)。
+  const isCustomerDisplayPath = location.pathname === CUSTOMER_DISPLAY_PATH;
   const showMobileSwitcher = IS_PHONE_AT_BOOT && Boolean(currentUser) && !currentUser.isAnonymous
+    && !isCustomerDisplayPath
     && MOBILE_MODES.includes(mobileCurrentMode);
   const mobileSwitcher = (variant) => (showMobileSwitcher ? (
     <MobileModeSwitcher
@@ -377,6 +389,26 @@ const AppRouter = () => {
     );
   }
 
+  if (location.pathname === CUSTOMER_DISPLAY_PATH) {
+    if (!currentUser || currentUser.isAnonymous) {
+      return (
+        <Suspense fallback={<RouteLoader />}>
+          <LoginPage redirectTo={CUSTOMER_DISPLAY_PATH} />
+        </Suspense>
+      );
+    }
+
+    if (!activeStoreId) {
+      return <RouteLoader />;
+    }
+
+    return (
+      <Suspense fallback={<RouteLoader />}>
+        <CustomerDisplayPage storeId={activeStoreId} />
+      </Suspense>
+    );
+  }
+
   if (location.pathname === '/stocktake') {
     if (!currentUser || currentUser.isAnonymous) {
       const redirectPath = `${location.pathname}${location.search || ''}`;
@@ -515,6 +547,11 @@ const AppRouter = () => {
         <LoginPage />
       </Suspense>
     );
+  }
+
+  // お客様モニターに設定した端末は、トップを開き直してもモニターへ戻す(URL にモード指定があるときは従う)。
+  if (location.pathname === '/' && !hasExplicitEntryParam(location.search) && getDeviceDisplayConfig(activeStoreId)) {
+    return <Navigate to={CUSTOMER_DISPLAY_PATH} replace />;
   }
 
     switch (effectiveMode) {
