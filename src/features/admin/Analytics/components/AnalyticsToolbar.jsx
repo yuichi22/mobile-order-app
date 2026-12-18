@@ -158,18 +158,15 @@ const AnalyticsToolbar = ({
       {/* 部門セレクタ（日計と同じ方式: 自部門を大きく、その他は小さく、全体を併設） */}
       {setSelectedDepartmentId && (
         <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-gray-200 bg-white/80 p-3">
-          {/* 部門ボタン（自部門は大きく、その他は小さく。選択中は黒） */}
+          {/* 部門ボタン（どれも同じ大きさ。選択中は黒、物販は青。2026-12-18） */}
           {departmentOptions.map((dept) => {
             const isSelected = selectedDepartmentId === dept.id;
-            const isOwn = dept.id === activeDepartment?.id;
             return (
               <button
                 key={dept.id}
                 type="button"
                 onClick={() => setSelectedDepartmentId(dept.id)}
-                className={`rounded-xl font-black transition ${
-                  isOwn ? 'px-5 py-2.5 text-sm' : 'px-3 py-2 text-xs'
-                } ${
+                className={`rounded-xl px-5 py-2.5 text-sm font-black transition ${
                   isSelected
                     ? (dept.registerMode === 'pos'
                         ? 'bg-ui text-white shadow-sm'
@@ -182,11 +179,11 @@ const AnalyticsToolbar = ({
             );
           })}
 
-          {/* 全体（小さくグレー、選択中は黒） */}
+          {/* 全体（部門と同じ大きさ、選択中は黒） */}
           <button
             type="button"
             onClick={() => setSelectedDepartmentId('all')}
-            className={`rounded-xl px-3 py-2 text-xs font-black transition ${
+            className={`rounded-xl px-5 py-2.5 text-sm font-black transition ${
               selectedDepartmentId === 'all'
                 ? 'bg-gray-900 text-white shadow-sm'
                 : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
