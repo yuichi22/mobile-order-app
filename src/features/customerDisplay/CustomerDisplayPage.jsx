@@ -460,9 +460,10 @@ export const CustomerDisplayPage = ({ storeId }) => {
 
   return (
     <div
-      className="fixed inset-0 select-none overflow-hidden bg-gray-50 text-gray-900"
+      className="fixed inset-0 select-none overflow-hidden bg-white text-gray-900"
       style={{
-        paddingTop: 'env(safe-area-inset-top)',
+        // iPad はホーム画面から開いても上の時刻・電池の表示が残るので、その下に余白をとる
+        paddingTop: 'calc(env(safe-area-inset-top) + 20px)',
         paddingBottom: 'env(safe-area-inset-bottom)',
         paddingLeft: 'env(safe-area-inset-left)',
         paddingRight: 'env(safe-area-inset-right)'
@@ -482,7 +483,7 @@ export const CustomerDisplayPage = ({ storeId }) => {
         onClick={() => setMenuOpen(true)}
         aria-label="モニターの設定"
         className="absolute right-2 top-2 flex h-11 w-11 items-center justify-center rounded-full text-gray-300 opacity-60"
-        style={{ marginTop: 'env(safe-area-inset-top)' }}
+        style={{ marginTop: 'calc(env(safe-area-inset-top) + 20px)' }}
       >
         <Settings size={18} strokeWidth={1.5} />
       </button>
