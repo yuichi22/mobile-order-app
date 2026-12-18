@@ -235,10 +235,31 @@ export const useAnalyticsOrders = ({
       const endTimestamp = Timestamp.fromDate(end);
 
       // 埋め込みは1回の呼び出しで取引とEC注文をまとめて受け取る（同じ paidAt の範囲）。
+      // 長い期間を1回で頼むと応答が関数の上限（約32MB）を超えて失敗し、0円に見えていた（2026-12-18、HAUS の任意期間）。
+      // 14日ずつに分けて3本ずつ並べて受け取り、つなげる。
       let embedRangePromise = null;
       const loadEmbedRange = () => {
         if (!embedRangePromise) {
-          embedRangePromise = embedLoad('transactions', { start: start.toISOString(), end: end.toISOString() });
+          const DAY = 86400000;
+          const STEP = 14 * DAY;
+          const windows = [];
+          for (let t = start.getTime(); t <= end.getTime(); t += STEP) {
+            windows.push({ start: new Date(t), end: new Date(Math.min(t + STEP - 1, end.getTime())) });
+          }
+          embedRangePromise = (async () => {
+            const parts = new Array(windows.length);
+            let next = 0;
+            await Promise.all(Array.from({ length: Math.min(3, windows.length) }, async () => {
+              while (next < windows.length) {
+                const i = next++;
+                parts[i] = await embedLoad('transactions', { start: windows[i].start.toISOString(), end: windows[i].end.toISOString() });
+              }
+            }));
+            return {
+              transactions: parts.flatMap((part) => part?.transactions || []),
+              ecOrders: parts.flatMap((part) => part?.ecOrders || []),
+            };
+          })();
         }
         return embedRangePromise;
       };
