@@ -3114,9 +3114,8 @@ export const PosTransactionHistory = ({
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              className="flex h-11 shrink-0 items-center gap-1.5 rounded-lg bg-gray-800 px-4 text-sm font-black text-white shadow-sm transition-colors hover:bg-gray-900"
+              className="flex h-11 shrink-0 items-center rounded-lg bg-gray-800 px-4 text-sm font-black text-white shadow-sm transition-colors hover:bg-gray-900"
             >
-              <Search size={15} />
               履歴
             </button>
           )}

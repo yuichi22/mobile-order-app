@@ -78,7 +78,7 @@ const CashDrawerButton = ({ storeId, mode = 'pos', className = '', iconSize = 15
   return (
     <>
       <button type="button" onClick={() => setOpen(true)} className={className}>
-        <Archive size={iconSize} />
+        <Archive size={iconSize} className="shrink-0" />
         ドロワー
       </button>
 

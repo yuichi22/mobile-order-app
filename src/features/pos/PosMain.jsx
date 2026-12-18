@@ -2664,41 +2664,45 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
       <div className={`shrink-0 border-b border-gray-100 px-4 pb-4 ${registerMode === 'pos' ? 'pt-3' : 'pt-4'}`}>
         {registerMode === 'pos' ? (
           // POSは税込合計を右の会計パネルに集約。ここは 割引・売掛 / 保留 / クリア (+ドロワー) の横並び。
-          // ドロワーは iPadアプリ・権限があるときだけ出るので、grid ではなく flex で等分する。
-          <div className="flex gap-2">
+          // ドロワーは iPadアプリ・権限があるときだけ出るので、grid ではなく flex で並べる。
+          // iPad横でも改行しないよう文字は折り返さず、文字の長さに応じて幅を配る。クリアは×だけの正方形。
+          // 幅1120px未満(iPad 第9世代の横など)では文字のアイコンを隠して1行に収める。
+          <div className="flex gap-1.5 max-[1119px]:[&>button:not([data-clear])>svg]:hidden">
             <button
               type="button"
               onClick={() => setShowTakeoutDiscountModal(true)}
               disabled={takeoutCart.length === 0}
-              className={`flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border text-xs font-black transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 ${
+              className={`flex h-11 flex-auto items-center justify-center gap-1 whitespace-nowrap rounded-xl border px-1 text-xs font-black transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 ${
                 takeoutDiscountAmount > 0
                   ? 'border-ui bg-ui-50 text-ui'
                   : 'border-ui-100 bg-white text-ui hover:bg-ui-50'
               }`}
             >
-              <Percent size={15} />
+              <Percent size={14} className="shrink-0" />
               割引・売掛
             </button>
             <button
               type="button"
               onClick={holdCurrentPosCart}
               disabled={takeoutCart.length === 0}
-              className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-white text-xs font-black text-gray-900 transition-all hover:bg-gray-50 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex h-11 flex-auto items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-1 text-xs font-black text-gray-900 transition-all hover:bg-gray-50 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <PauseCircle size={15} />
+              <PauseCircle size={14} className="shrink-0" />
               保留する
             </button>
             <EventDepositButton
               storeId={storeId}
               mode="pos"
+              iconSize={14}
               onResult={(result) => setPosMessage(result.message, result.type)}
-              className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-white text-xs font-black text-gray-900 transition-all hover:bg-gray-50 active:scale-95"
+              className="flex h-11 flex-auto items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-1 text-xs font-black text-gray-900 transition-all hover:bg-gray-50 active:scale-95"
             />
             <CashDrawerButton
               storeId={storeId}
               mode="pos"
+              iconSize={14}
               onResult={(result) => setPosMessage(result.message, result.type)}
-              className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-white text-xs font-black text-gray-900 transition-all hover:bg-gray-50 active:scale-95"
+              className="flex h-11 flex-auto items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-gray-200 bg-white px-1 text-xs font-black text-gray-900 transition-all hover:bg-gray-50 active:scale-95"
             />
             {/* クリアは会計を消す操作なので、押し間違えにくい一番右に置く。 */}
             <button
@@ -2718,10 +2722,12 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
                 setPosMessage('仮伝票をクリアしました。', 'success');
               }}
               disabled={takeoutCart.length === 0}
-              className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-gray-200 bg-white text-xs font-black text-gray-500 shadow-sm transition-all hover:bg-gray-50 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+              data-clear
+              title="クリア"
+              aria-label="仮伝票をクリア"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-500 shadow-sm transition-all hover:bg-gray-50 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <X size={15} />
-              クリア
+              <X size={18} strokeWidth={2.5} />
             </button>
           </div>
         ) : (
@@ -3401,7 +3407,12 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
         />
       </div>
 
-      <div style={{ width: `max(${100 - splitRatio}%, 480px)` }} className="flex h-full shrink-0 flex-col p-4 pl-1">
+      {/* POSは右(履歴・会計)を少し細くして、左の商品選択・仮伝票を広くする(iPad横で上のボタンが改行しないように)。
+          最小幅は履歴の「履歴」ボタンと日付ステッパーが重ならない幅。ORDERは従来どおり。 */}
+      <div
+        style={{ width: registerMode === 'pos' ? `max(${96 - splitRatio}%, 440px)` : `max(${100 - splitRatio}%, 480px)` }}
+        className="flex h-full shrink-0 flex-col p-4 pl-1"
+      >
         {isTakeoutMode ? (
           <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl bg-white shadow-sm">
             {/* ヘッダー(POS会計タイトル)を廃止し縦を詰める。閉じる×は合計ボックス右上へ集約。
