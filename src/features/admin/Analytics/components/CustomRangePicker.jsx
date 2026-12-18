@@ -116,9 +116,12 @@ const CustomRangePicker = ({ startDate, endDate, onChange, isWeekMode }) => {
     if (isWeekMode) return;
 
     if (activeInput === 'start') {
+      // 左（開始）を選んだら閉じて、右（終了）を開く。右は入力済みの終了日を選んだ状態（その月）で開く（2026-12-18）
       let nextEnd = toDate(endDate);
       if (nextEnd && date > nextEnd) nextEnd = null;
       onChange(date, nextEnd);
+      setViewDate(nextEnd || date);
+      setCalendarView('days');
       setActiveInput('end');
     } else {
       let nextStart = toDate(startDate);
@@ -134,7 +137,11 @@ const CustomRangePicker = ({ startDate, endDate, onChange, isWeekMode }) => {
 
   const handleWeekClick = (week) => {
     if (activeInput === 'start') {
-      onChange(week.start, null);
+      const currentEnd = toDate(endDate);
+      const keepEnd = currentEnd && currentEnd >= week.start ? currentEnd : null;
+      onChange(week.start, keepEnd);
+      setViewDate(keepEnd || week.start);
+      setCalendarView('weeks');
       setActiveInput('end');
     } else {
       const currentStart = toDate(startDate);
