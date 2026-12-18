@@ -90,7 +90,8 @@ const LOCAL_TOP_PATHS = new Set([
   'api',
   't',
   'sso',
-  'embed'
+  'embed',
+  'display' // お客様モニター(/display)。ここに無いと店舗スラッグとして扱われ、トップへ戻されて行き来が止まらない
 ]);
 const matchEntrySlug = (pathname) => {
   const m = String(pathname || '').match(SLUG_PATH_RE);
