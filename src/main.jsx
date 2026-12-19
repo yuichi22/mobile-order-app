@@ -3,4 +3,5 @@
 // eslint-disable-next-line no-undef
 window.__AKUTO_BUILD = __AKUTO_BUILD_TIME__;
 
+import './app/bootstrap/polyfills.js'
 import './app/bootstrap/main.jsx'
