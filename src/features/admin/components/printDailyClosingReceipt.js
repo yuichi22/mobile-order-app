@@ -1,3 +1,5 @@
+import { buildPaymentBreakdown } from '../Analytics/utils/dailyClosingHelpers';
+
 const formatCurrency = (value) => `¥${Number(value || 0).toLocaleString()}`;
 
 const escapeHtml = (value) => String(value ?? '')
@@ -29,15 +31,21 @@ const sectionTitle = (title) => `
   <div class="section-title">${escapeHtml(title)}</div>
 `;
 
-const buildPaymentRows = (paymentMethodList = []) => {
+// 受領額(現金/カード/QR/その他)＋受け取りなしの充当分(販促費・金券/売掛)と合計。
+// 合計が売上合計(取消・返品があれば純売上)と並ぶようにする。画面と同じ buildPaymentBreakdown を使う。
+const buildPaymentRows = (paymentMethodList = [], summary = {}) => {
   if (!paymentMethodList.length) {
     return '<div class="empty">データなし</div>';
   }
 
-  return paymentMethodList.map((entry) => row(
-    `${entry.label || entry.method || '未設定'} ${Number(entry.count || 0)}件`,
-    formatCurrency(entry.total)
-  )).join('');
+  const breakdown = buildPaymentBreakdown({ ...summary, paymentMethodList });
+  return [
+    ...breakdown.rows.map((entry) => row(
+      `${entry.label || entry.key || '未設定'} ${entry.count}件${entry.isSettlement ? '(受取なし)' : ''}`,
+      formatCurrency(entry.total)
+    )),
+    row('合計', formatCurrency(breakdown.total), 'bold')
+  ].join('');
 };
 
 const buildTaxRows = (taxBreakdownList = []) => {
@@ -356,7 +364,12 @@ export const printDailyClosingReceipt = ({
 
           ${section(`
             ${sectionTitle('支払い方法別')}
-            ${buildPaymentRows(paymentMethodList)}
+            ${buildPaymentRows(paymentMethodList, {
+              promoExpenseTotal,
+              promoExpenseCount,
+              voucherTotal,
+              voucherCount
+            })}
           `)}
 
           ${section(`
