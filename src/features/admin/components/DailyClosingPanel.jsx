@@ -27,6 +27,7 @@ import {
   getPaymentMethodLabel
 } from '../Analytics/utils/dailyClosingHelpers';
 import DailyClosingCheckModal from './DailyClosingCheckModal';
+import DailyCashDrawerLogs from './DailyCashDrawerLogs';
 import { useStoreSettings, usePeriodData } from '../../store/hooks';
 import { printDailyClosingReceipt } from './printDailyClosingReceipt';
 import { LINE_POINT_ITEM_ID } from '../../../shared/constants/linePoints';
@@ -901,6 +902,9 @@ const handleCloseDay = async (closingCheck = {}) => {
             )}
           </div>
 
+
+          {/* 会計の外でドロワーを開けた記録（手動・現金返金）。店長以上だけ見える。 */}
+          <DailyCashDrawerLogs storeId={storeId} dateKey={dateKey} reloadKey={closingReloadKey} />
 
           {/* 締めボタン列（枠内下部・区切り線で分離）。並び: 他のレジ → 該当レジ → 印刷。 */}
           {isOwnDepartmentView && (

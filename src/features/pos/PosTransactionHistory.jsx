@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { buildPosReceiptPrintPayload } from '../../shared/utils/posReceiptPrint';
 import { openPosReceiptBrowserPrint } from '../../shared/utils/posReceiptBrowserPrint';
-import { issueReceipt, printPayloadByMode, resolveReceiptMode } from '../../shared/utils/receiptPrinting';
+import { describeDrawerError, isCashDrawerSupported, issueReceipt, openCashDrawer, printPayloadByMode, resolveReceiptMode } from '../../shared/utils/receiptPrinting';
+import { recordCashDrawerLog } from '../../shared/utils/cashDrawerLog';
 import { getTableDisplayName } from '../../shared/utils/tableDisplay';
 import {
   CalendarClock, CheckCircle2, ChevronLeft, ChevronRight, CreditCard, Filter, PauseCircle, Printer, QrCode, Receipt, Search, Tag, XCircle, LogOut, RotateCcw, ShoppingCart
@@ -1274,7 +1275,8 @@ export const PosTransactionHistory = ({
     }
   };
 
-  const executeCancellation = async () => {
+  // cashRefundAmount: 現金で返す額(返品・取消タスクの「現金を返金」と同じ値)。取消が確定したらドロワーを開ける。
+  const executeCancellation = async ({ cashRefundAmount = 0 } = {}) => {
     if (!cancelTarget || isCancelling || !storeId) return;
     const targetTransactions = Array.isArray(cancelTarget.transactions) ? cancelTarget.transactions : [];
     if (targetTransactions.length === 0) return;
@@ -1692,6 +1694,35 @@ export const PosTransactionHistory = ({
       setCancelTarget(null);
       setCancelQty({});
       setCancelReason('');
+
+      // 現金返金はドロワーを開けて渡す。会計の外の開放なので cashDrawerLogs に type=refund で残し、
+      // 日計の「ドロワーを開けた記録」に出す(手動ボタンで「その他」として開けずに済むように)。
+      if (Number(cashRefundAmount) > 0 && isCashDrawerSupported()) {
+        const drawerMode = opRegister?.registerMode || resolveReceiptMode(targetTransactions[0]?.registerMode, 'pos');
+        let drawerError = null;
+        try {
+          await openCashDrawer({ settings, mode: drawerMode });
+        } catch (err) {
+          drawerError = err;
+          console.error('[cash drawer open error] refund', err);
+        }
+        await recordCashDrawerLog(storeId, {
+          type: 'refund',
+          reason: correctionType,
+          reasonLabel: isReturnMode ? '返品の現金返金' : '取消の現金返金',
+          note: reasonText,
+          amount: cashRefundAmount,
+          transactionIds: targetTransactions.map((txn) => txn.id),
+          ok: !drawerError,
+          error: drawerError ? describeDrawerError(drawerError) : '',
+          registerMode: drawerMode,
+          registerId: operator.registerId,
+          registerName: operator.registerName
+        });
+        if (drawerError) {
+          window.alert(`取消は完了しましたが、ドロワーを開けませんでした。「ドロワー」ボタンから開けてください。\n${describeDrawerError(drawerError)}`);
+        }
+      }
 
       // 再会計: 取消が確定してからカートへ読み込む(取消に失敗したらカートには入れない)。
       // 読み込みに失敗しても取消は成立済みなので、その旨を出して手で打ち直してもらう。
@@ -4517,7 +4548,7 @@ export const PosTransactionHistory = ({
                 </button>
                 <button
                   type="button"
-                  onClick={executeCancellation}
+                  onClick={() => executeCancellation({ cashRefundAmount: returnTasks.find((task) => task.key === 'cash')?.amount || 0 })}
                   disabled={isCancelling || cancelSelectedCount <= 0 || !allTasksDone}
                   className={`flex-1 rounded-2xl py-4 text-sm font-black text-white shadow-lg transition-colors disabled:cursor-not-allowed disabled:bg-gray-300 disabled:text-gray-500 disabled:shadow-none ${
                     isReturnMode ? 'bg-gray-900 shadow-gray-200 hover:bg-gray-900' : 'bg-red-500 shadow-red-100 hover:bg-red-600'
