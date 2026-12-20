@@ -47,6 +47,7 @@ const loadCustomerDisplayPage = () => import('../../features/customerDisplay/Cus
 const ServePage = lazyWithRetry(loadServePage, 'serve-page');
 const StaffOrderPage = lazyWithRetry(loadStaffOrderPage, 'staff-order-page');
 const StocktakePage = lazyWithRetry(loadStocktakePage, 'stocktake-page');
+const StocktakeStoreMismatch = lazyWithRetry(() => import('../../features/inventory/components/StocktakeStoreMismatch'), 'stocktake-store-mismatch');
 const MobileTagRegisterPage = lazyWithRetry(loadMobileTagRegisterPage, 'mobile-tag-register-page');
 const CoreSsoPage = lazyWithRetry(loadCoreSsoPage, 'core-sso-page');
 const CustomerDisplayPage = lazyWithRetry(loadCustomerDisplayPage, 'customer-display-page');
@@ -87,6 +88,8 @@ const LOCAL_TOP_PATHS = new Set([
   'embed',
   'display' // お客様モニター(/display)。ここに無いと店舗スラッグとして扱われ、トップへ戻されて行き来が止まらない
 ]);
+// スマホで使う単独画面(QR から開く)。PC版の幅に広げない。
+const PHONE_ONLY_PATHS = new Set(['/stocktake', '/m/tag-register']);
 const matchEntrySlug = (pathname) => {
   const m = String(pathname || '').match(SLUG_PATH_RE);
   if (!m || LOCAL_TOP_PATHS.has(m[1])) return null;
@@ -94,7 +97,7 @@ const matchEntrySlug = (pathname) => {
 };
 
 const AppRouter = () => {
-  const { currentUser, storeId: contextStoreId, role, storeAccessStatus, loading } = useAuth();
+  const { currentUser, storeId: contextStoreId, role, storeAccessStatus, loading, logout } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const routeState = useMemo(() => getRouteState(location), [location]);
@@ -199,8 +202,10 @@ const AppRouter = () => {
 
   useEffect(() => {
     if (!IS_PHONE_AT_BOOT) return;
-    applyDesktopViewport(showMobileSwitcher && mobileCurrentMode === 'admin');
-  }, [showMobileSwitcher, mobileCurrentMode]);
+    // 棚卸し・下げ札登録はスマホ用の単独画面。端末に「PC版」が記憶されていても PC 幅にしない。
+    const isPhoneOnlyPath = PHONE_ONLY_PATHS.has(location.pathname);
+    applyDesktopViewport(showMobileSwitcher && mobileCurrentMode === 'admin' && !isPhoneOnlyPath);
+  }, [showMobileSwitcher, mobileCurrentMode, location.pathname]);
 
   useEffect(() => {
     if (!currentUser) return undefined;
@@ -417,6 +422,20 @@ const AppRouter = () => {
 
     if (!activeStoreId) {
       return <RouteLoader />;
+    }
+
+    // QR の店舗とログイン中の店舗が違うときは、ログイン中の店舗の棚卸しに数えてしまわないよう先に確かめる。
+    if (!isSuperAdmin && urlStoreId && contextStoreId && urlStoreId !== contextStoreId) {
+      return (
+        <Suspense fallback={<RouteLoader />}>
+          <StocktakeStoreMismatch
+            qrStoreId={urlStoreId}
+            currentStoreId={contextStoreId}
+            onRelogin={logout}
+            onUseCurrent={() => navigate(`/stocktake?store_id=${encodeURIComponent(contextStoreId)}`, { replace: true })}
+          />
+        </Suspense>
+      );
     }
 
     return (

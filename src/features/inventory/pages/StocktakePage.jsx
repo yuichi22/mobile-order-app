@@ -4,6 +4,7 @@ import { Camera, Check, ChevronLeft, History, Keyboard, ListChecks, RefreshCw, S
 
 import LoadingSpinner from '../../../shared/components/feedback/LoadingSpinner';
 import BarcodeScanner from '../components/BarcodeScanner';
+import StocktakeStoreBar from '../components/StocktakeStoreBar';
 import {
   addToRecountList,
   findProductByBarcode,
@@ -139,7 +140,7 @@ const RecountItemRow = ({ storeId, stocktakeId, item }) => {
   );
 };
 
-const StocktakePage = ({ storeId }) => {
+const StocktakePageBody = ({ storeId }) => {
   const [activeStocktake, setActiveStocktake] = useState(undefined);
   const [stocktakeItems, setStocktakeItems] = useState([]);
   const [view, setView] = useState('home');
@@ -992,5 +993,13 @@ const StocktakePage = ({ storeId }) => {
     </div>
   );
 };
+
+// どの画面でも上端に棚卸し中の店舗名を出す。
+const StocktakePage = ({ storeId }) => (
+  <>
+    <StocktakeStoreBar storeId={storeId} />
+    <StocktakePageBody storeId={storeId} />
+  </>
+);
 
 export default StocktakePage;
