@@ -1,25 +1,20 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Archive, X } from 'lucide-react';
-import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 
 import { useAuth } from '../../../app/providers/useAuth';
-import { db } from '../../../shared/api/firebase/client';
+import { CASH_DRAWER_MANUAL_REASONS as REASONS, recordCashDrawerLog } from '../../../shared/utils/cashDrawerLog';
 import { describeDrawerError, isCashDrawerSupported, openCashDrawer } from '../../../shared/utils/receiptPrinting';
 import { getReceiptModeSettings } from '../../../shared/utils/receiptSettings';
 import { hasMinimumRole, USER_ROLES } from '../../../shared/utils/roles';
 import { useStoreSettings } from '../../store/hooks';
+import { getActiveRegisterContext } from '../utils/registerContext';
 
 // 会計なしでキャッシュドロワーを開く【10-17】。POSレジの「割引・売掛/保留/クリア」の並びと、
 // ORDERレジの利用中テーブルの帯に置く。表示は iPadアプリだけで、押せる人はレシート設定の
 // 「ドロワーを開く(手動)」(全員 / 責任者のみ。既定は全員)に従う。
 // 会計を伴わない開放は現金管理の穴になるため、理由を選ばせて stores/{storeId}/cashDrawerLogs に残す
-// (開けなかった試行も ok:false で残す)。日計の現金差額を確かめるときの手がかり。
-const REASONS = [
-  { id: 'exchange', label: '両替' },
-  { id: 'change_fund', label: '釣銭補充' },
-  { id: 'other', label: 'その他' }
-];
+// (開けなかった試行も ok:false で残す)。日計(締め)の「ドロワーを開けた記録」に出る。
 
 const CashDrawerButton = ({ storeId, mode = 'pos', className = '', iconSize = 15, onResult }) => {
   const { currentUser: user, role } = useAuth();
@@ -50,23 +45,20 @@ const CashDrawerButton = ({ storeId, mode = 'pos', className = '', iconSize = 15
     } catch (err) {
       error = err;
     }
-    try {
-      await addDoc(collection(db, 'stores', storeId, 'cashDrawerLogs'), {
-        type: 'manual',
-        reason,
-        reasonLabel: REASONS.find((r) => r.id === reason)?.label || reason,
-        note: reason === 'other' ? note.trim() : '',
-        ok: !error,
-        error: error ? describeDrawerError(error) : '',
-        registerMode: mode,
-        uid: user?.uid || '',
-        userName: user?.displayName || user?.email || '',
-        role: role || '',
-        createdAt: serverTimestamp()
-      });
-    } catch (logError) {
-      console.error('[cash drawer log error]', logError);
-    }
+    const register = getActiveRegisterContext(storeId, settings?.registers, settings?.departments);
+    await recordCashDrawerLog(storeId, {
+      type: 'manual',
+      reason,
+      reasonLabel: REASONS.find((r) => r.id === reason)?.label || reason,
+      note: reason === 'other' ? note.trim() : '',
+      ok: !error,
+      error: error ? describeDrawerError(error) : '',
+      registerMode: mode,
+      registerId: register?.id || '',
+      registerName: register?.name || '',
+      user,
+      role: role || ''
+    });
     setBusy(false);
     setOpen(false);
     setNote('');
