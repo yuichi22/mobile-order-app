@@ -52,6 +52,10 @@ export const buildItemDepartmentResolver = ({
   });
 
   const { retail, restaurant } = resolveDepartmentPair(departments);
+  // 部門設定があって飲食(order)部門が無い店＝物販だけの店。部門設定が無い店は従来どおり。
+  const departmentList = Array.isArray(departments) ? departments : [];
+  const hasRestaurantDepartment = departmentList.length === 0
+    || departmentList.some((d) => d?.registerMode === 'order');
 
   const toDept = (dept) => ({
     id: String(dept?.id || ''),
@@ -82,6 +86,21 @@ export const buildItemDepartmentResolver = ({
         return toDept(deptMap.get(explicitDeptId));
       }
       return toDept(retail);
+    }
+
+    // カテゴリーが削除・作り直しされた商品でも、会計時に売り場・カテゴリーグループを
+    // 持っていれば商品マスターの物販品。飲食へ回さない（グループの部門 > 会計レジの部門 > 物販）。
+    const itemGroupId = String(item.categoryGroupId || '').trim();
+    const itemGroup = itemGroupId ? groupMap.get(itemGroupId) : null;
+    if (itemGroup || String(item.salesAreaId || '').trim()) {
+      const groupDeptId = String(itemGroup?.departmentId || '').trim();
+      if (groupDeptId && deptMap.has(groupDeptId)) return toDept(deptMap.get(groupDeptId));
+      return fallbackDepartment ? toDept(fallbackDepartment) : toDept(retail);
+    }
+
+    // 飲食の部門が無い店（物販だけ）では、会計レジの部門へ。
+    if (!hasRestaurantDepartment) {
+      return fallbackDepartment ? toDept(fallbackDepartment) : toDept(retail);
     }
 
     // 商品マスターに無い categoryId＝メニュー品→飲食。

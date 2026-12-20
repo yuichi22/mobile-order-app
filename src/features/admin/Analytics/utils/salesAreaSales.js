@@ -94,6 +94,12 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
     if (transaction?.isPaid === false) return;
     const items = Array.isArray(transaction?.items) ? transaction.items : [];
 
+    // 値引き後(net): 会計全体の売上値引(LINE ポイント・クーポン等)を明細の値段の比率で按分する。
+    // 売上合計と同じく販促費(settlementAdjustmentTotal)は売上に含めたまま。
+    const itemSum = items.reduce((sum, item) => sum + getItemLineTotal(item), 0);
+    const netSales = num(transaction?.totalAmount) + num(transaction?.settlementAdjustmentTotal);
+    const netRatio = itemSum !== 0 ? netSales / itemSum : 1;
+
     items.forEach((item) => {
       const { areaId, areaName, groupId, groupName } = resolveItemSalesArea(item);
       if (!areaId && !areaName) return; // 売り場未解決(メニュー品など)は除外
@@ -105,6 +111,7 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
           name: areaName || '売り場未設定',
           quantity: 0,
           total: 0,
+          netTotal: 0,
           groups: new Map()
         });
       }
@@ -112,8 +119,10 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
       const area = areas.get(areaKey);
       const quantity = Math.max(num(item.quantity), 0);
       const amount = getItemLineTotal(item);
+      const netAmount = amount * netRatio;
       area.quantity += quantity;
       area.total += amount;
+      area.netTotal += netAmount;
 
       const groupKey = groupId || groupName || 'group_unassigned';
       if (!area.groups.has(groupKey)) {
@@ -121,12 +130,14 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
           id: groupId || groupName || 'group_unassigned',
           name: groupName || 'グループ未設定',
           quantity: 0,
-          total: 0
+          total: 0,
+          netTotal: 0
         });
       }
       const group = area.groups.get(groupKey);
       group.quantity += quantity;
       group.total += amount;
+      group.netTotal += netAmount;
     });
   });
 
@@ -143,12 +154,14 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
         name: area.name,
         quantity: 0,
         total: 0,
+        netTotal: 0,
         groups: new Map()
       });
     }
     const merged = byName.get(nameKey);
     merged.quantity += area.quantity;
     merged.total += area.total;
+    merged.netTotal += area.netTotal;
 
     area.groups.forEach((group, groupKey) => {
       const groupNameKey = String(group.name || '').trim() || groupKey;
@@ -157,12 +170,14 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
           id: group.id,
           name: group.name,
           quantity: 0,
-          total: 0
+          total: 0,
+          netTotal: 0
         });
       }
       const mergedGroup = merged.groups.get(groupNameKey);
       mergedGroup.quantity += group.quantity;
       mergedGroup.total += group.total;
+      mergedGroup.netTotal += group.netTotal;
     });
   });
 
@@ -172,6 +187,7 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
       name: area.name,
       quantity: area.quantity,
       total: area.total,
+      netTotal: area.netTotal,
       groupList: Array.from(area.groups.values()).sort((left, right) => right.total - left.total)
     }))
     .sort((left, right) => right.total - left.total);
