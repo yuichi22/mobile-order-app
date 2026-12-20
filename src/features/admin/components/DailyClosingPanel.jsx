@@ -23,8 +23,8 @@ import { useDailyTransactions } from '../Analytics/hooks/useDailyTransactions';
 import {
   buildDailyClosingSummary,
   formatCurrency,
-  formatDailyClosingDateKey,
-  getPaymentMethodLabel
+  buildPaymentBreakdown,
+  formatDailyClosingDateKey
 } from '../Analytics/utils/dailyClosingHelpers';
 import DailyClosingCheckModal from './DailyClosingCheckModal';
 import DailyCashDrawerLogs from './DailyCashDrawerLogs';
@@ -448,9 +448,7 @@ const DailyClosingPanel = ({ storeId, targetDate, setTargetDate }) => {
     averageSpendPerCustomerTaxExcluded
   );
 
-  const paymentMethodList = Array.isArray(summary?.paymentMethodList)
-    ? summary.paymentMethodList
-    : [];
+  const paymentBreakdown = buildPaymentBreakdown(summary);
 
   const taxBreakdownList = Array.isArray(summary?.taxBreakdownList)
     ? summary.taxBreakdownList
@@ -1243,29 +1241,40 @@ const handleCloseDay = async (closingCheck = {}) => {
               </div>
 
               <div className="space-y-2">
-                {paymentMethodList.length === 0 ? (
+                {paymentBreakdown.rows.length === 0 ? (
                   <div className="rounded-xl bg-gray-50 p-4 text-center text-xs font-bold text-gray-500">
                     会計データがありません
                   </div>
                 ) : (
-                  paymentMethodList.map((entry) => (
-                    <div
-                      key={entry.method}
-                      className="flex items-center justify-between rounded-xl bg-gray-50 px-4 py-3"
-                    >
-                      <div>
-                        <div className="text-sm font-black text-gray-800">
-                          {entry.label || getPaymentMethodLabel(entry.method)}
+                  <>
+                    {paymentBreakdown.rows.map((entry) => (
+                      <div
+                        key={entry.key}
+                        className="flex items-center justify-between rounded-xl bg-gray-50 px-4 py-3"
+                      >
+                        <div>
+                          <div className="text-sm font-black text-gray-800">
+                            {entry.label}
+                            {entry.isSettlement && (
+                              <span className="ml-2 text-[10px] font-bold text-gray-500">受け取りなし</span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-bold text-gray-500">
+                            {entry.count}件
+                          </div>
                         </div>
-                        <div className="text-[11px] font-bold text-gray-500">
-                          {Number(entry.count || 0)}件
+                        <div className="text-sm font-black text-gray-900">
+                          {formatCurrency(entry.total)}
                         </div>
                       </div>
+                    ))}
+                    <div className="flex items-center justify-between border-t border-gray-200 px-4 pt-3">
+                      <div className="text-sm font-black text-gray-800">合計</div>
                       <div className="text-sm font-black text-gray-900">
-                        {formatCurrency(entry.total)}
+                        {formatCurrency(paymentBreakdown.total)}
                       </div>
                     </div>
-                  ))
+                  </>
                 )}
               </div>
             </div>

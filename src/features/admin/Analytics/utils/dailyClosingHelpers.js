@@ -1171,3 +1171,30 @@ export const buildDailyClosingSummary = (transactions = [], periods = []) => {
       })
   };
 };
+// 「支払い方法別」の表示行。受領額(現金/カード/QR/その他)に、お金を受け取らない
+// 充当分(販促費・金券/売掛)を足して、合計が売上合計(取消・返品があれば純売上)と並ぶようにする。
+// 販促費・金券/売掛は金額があるときだけ行を出す。
+export const buildPaymentBreakdown = (summary = {}) => {
+  const paymentRows = (Array.isArray(summary?.paymentMethodList) ? summary.paymentMethodList : [])
+    .map((entry) => ({
+      key: entry.method,
+      label: entry.label || getPaymentMethodLabel(entry.method),
+      count: Number(entry.count || 0),
+      total: Number(entry.total || 0),
+      isSettlement: false
+    }));
+
+  const settlementRows = [
+    { key: 'promo_expense', label: '販促費', count: Number(summary?.promoExpenseCount || 0), total: Number(summary?.promoExpenseTotal || 0) },
+    { key: 'voucher', label: '金券/売掛', count: Number(summary?.voucherCount || 0), total: Number(summary?.voucherTotal || 0) }
+  ]
+    .filter((entry) => entry.total !== 0)
+    .map((entry) => ({ ...entry, isSettlement: true }));
+
+  const rows = [...paymentRows, ...settlementRows];
+  return {
+    rows,
+    hasSettlement: settlementRows.length > 0,
+    total: rows.reduce((sum, entry) => sum + entry.total, 0)
+  };
+};
