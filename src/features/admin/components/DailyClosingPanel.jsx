@@ -509,6 +509,12 @@ const DailyClosingPanel = ({ storeId, targetDate, setTargetDate }) => {
     [filteredTransactions, resolveItemSalesArea]
   );
 
+  // 売り場別の合計。値引き後(net)は売上合計と同じ考え方(売上値引を引き、販促費は含む)。
+  const salesAreaTotals = useMemo(() => ({
+    total: salesAreaList.reduce((sum, area) => sum + Number(area.total || 0), 0),
+    netTotal: Math.round(salesAreaList.reduce((sum, area) => sum + Number(area.netTotal ?? area.total ?? 0), 0))
+  }), [salesAreaList]);
+
   const departmentList = Array.isArray(summary?.departmentList)
     ? summary.departmentList
     : [];
@@ -1582,7 +1588,7 @@ const handleCloseDay = async (closingCheck = {}) => {
           <div className="mt-6 rounded-2xl border border-gray-100 p-4">
             <div className="mb-3 flex items-center gap-2 text-sm font-black text-gray-800">
               売り場別売上
-              <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-black text-gray-500">税込</span>
+              <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-black text-gray-500">税込・値引き後</span>
             </div>
 
             <div className="grid gap-3 md:grid-cols-2">
@@ -1605,8 +1611,15 @@ const handleCloseDay = async (closingCheck = {}) => {
                           {Number(area.quantity || 0)}点
                         </div>
                       </div>
-                      <div className="ml-3 shrink-0 text-base font-black text-gray-900">
-                        {formatCurrency(area.total)}
+                      <div className="ml-3 shrink-0 text-right">
+                        <div className="text-base font-black text-gray-900">
+                          {formatCurrency(Math.round(Number(area.netTotal ?? area.total ?? 0)))}
+                        </div>
+                        {Math.round(Number(area.netTotal ?? area.total ?? 0)) !== Number(area.total || 0) && (
+                          <div className="text-[10px] font-bold text-gray-500">
+                            値引き前 {formatCurrency(area.total)}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -1627,7 +1640,7 @@ const handleCloseDay = async (closingCheck = {}) => {
                               </span>
                             </div>
                             <span className="shrink-0 text-xs font-black text-gray-700">
-                              {formatCurrency(group.total)}
+                              {formatCurrency(Math.round(Number(group.netTotal ?? group.total ?? 0)))}
                             </span>
                           </div>
                         ))}
@@ -1637,6 +1650,20 @@ const handleCloseDay = async (closingCheck = {}) => {
                 ))
               )}
             </div>
+
+            {salesAreaList.length > 0 && (
+              <div className="mt-3 flex items-center justify-between border-t border-gray-200 px-4 pt-3">
+                <div className="text-sm font-black text-gray-800">
+                  合計
+                  <span className="ml-2 text-[10px] font-bold text-gray-500">
+                    値引き前 {formatCurrency(salesAreaTotals.total)}・売上値引 {formatCurrency(salesAreaTotals.total - salesAreaTotals.netTotal)}
+                  </span>
+                </div>
+                <div className="text-sm font-black text-gray-900">
+                  {formatCurrency(salesAreaTotals.netTotal)}
+                </div>
+              </div>
+            )}
           </div>
         </>
       )}
