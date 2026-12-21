@@ -83,6 +83,11 @@ export const buildItemSalesAreaResolver = ({
   };
 };
 
+// 反対仕訳(取消/返品のマイナス伝票)or 支払方法の付替え伝票。dailyClosingHelpers の isReversalTxn と同義。
+const isReversalTransaction = (transaction) => (
+  transaction?.isReversal === true || Boolean(transaction?.reversalOf) || transaction?.isMethodAdjustment === true
+);
+
 // 会計1件の販促費を売り場へ割り振る(円単位の整数)。
 //  - 商品に付けた販促費(単品割引 lineDiscount.accountingCategory=promo_expense)はその商品の売り場へそのまま。
 //  - 残り(スタンプカード値引きなど会計全体の販促費)は、その会計の商品の金額比で売り場へ割る。
@@ -159,10 +164,10 @@ export const allocateTransactionPromoExpense = (transaction = {}, resolveItemSal
 };
 
 // 売り場の無い商品(飲食メニューなど)に割り振られた販促費の合計。
-// 売り場別の販促費＋これ＝日計の販促費になる。
+// 売り場別の販促費＋これ＝日計の販促費（取消・返品で戻した分を除く）になる。
 export const sumUnassignedPromoExpense = (transactions = [], resolveItemSalesArea) => (
   (transactions || []).reduce((sum, transaction) => {
-    if (transaction?.isPaid === false) return sum;
+    if (transaction?.isPaid === false || isReversalTransaction(transaction)) return sum;
     return sum + (allocateTransactionPromoExpense(transaction, resolveItemSalesArea).get('') || 0);
   }, 0)
 );
@@ -176,6 +181,9 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
 
   (transactions || []).forEach((transaction) => {
     if (transaction?.isPaid === false) return;
+    // 反対仕訳(締め後の取消・返品)と支払方法の付替えは、部門別・税率別と同じく売り場別にも入れない
+    // (日計の「取消・返品」欄に別掲)。入れると売り場の付いた商品の取消だけ売り場別が減り、部門別とずれる。
+    if (isReversalTransaction(transaction)) return;
     const items = Array.isArray(transaction?.items) ? transaction.items : [];
 
     // 値引き後(net): 会計全体の売上値引(LINE ポイント・クーポン等)を明細の値段の比率で按分する。
