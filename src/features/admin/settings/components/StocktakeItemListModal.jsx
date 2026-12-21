@@ -46,7 +46,16 @@ const STOCKTAKE_LIST_KINDS = {
   },
   uncounted: {
     title: 'スキャンしなかった商品',
-    note: '在庫ありなのに、この棚卸しで一度もスキャンされていない商品です。このまま「棚卸し終了」を押すと在庫が0になります。',
+    note: '在庫あり・マイナス在庫なのに、この棚卸しで一度もスキャンされていない商品です。このまま「棚卸し終了」を押すと在庫が0になります。',
+    csvName: 'スキャンしなかった商品_在庫ありとマイナス',
+    filter: () => true,
+    timeLabel: '商品の更新',
+    timeOf: (item) => item.updatedAt
+  },
+  uncountedZero: {
+    title: 'スキャンしなかった商品',
+    note: '在庫0で、この棚卸しで一度もスキャンされていない商品です（アーカイブ済みは除く）。終了しても数は変わりません。棚にあるのに読めなかった・登録が漏れていた商品がないかの確認用です。',
+    csvName: 'スキャンしなかった商品_在庫0',
     filter: () => true,
     timeLabel: '商品の更新',
     timeOf: (item) => item.updatedAt
@@ -117,7 +126,7 @@ const downloadCsv = (content, filename) => {
 
 const pad = (n) => String(n).padStart(2, '0');
 
-const StocktakeItemListModal = ({ kind, items, storeId, onClose }) => {
+const StocktakeItemListModal = ({ kind, items, storeId, onClose, tabs = null, loading = false }) => {
   const config = STOCKTAKE_LIST_KINDS[kind];
   const [keyword, setKeyword] = useState('');
 
@@ -132,7 +141,7 @@ const StocktakeItemListModal = ({ kind, items, storeId, onClose }) => {
     return (items || [])
       .filter(config.filter)
       .slice()
-      .sort((a, b) => (kind === 'uncounted' ? String(a.salesAreaName || '').localeCompare(String(b.salesAreaName || ''), 'ja') : 0)
+      .sort((a, b) => (kind === 'uncounted' || kind === 'uncountedZero' ? String(a.salesAreaName || '').localeCompare(String(b.salesAreaName || ''), 'ja') : 0)
         || String(a.name || '').localeCompare(String(b.name || ''), 'ja') || String(a.sku || '').localeCompare(String(b.sku || ''), 'ja'));
   }, [items, config, kind]);
 
@@ -145,12 +154,12 @@ const StocktakeItemListModal = ({ kind, items, storeId, onClose }) => {
 
   if (!config) return null;
 
-  const isUncounted = kind === 'uncounted';
+  const isUncounted = kind === 'uncounted' || kind === 'uncountedZero';
 
   const handleDownload = () => {
     const now = new Date();
     const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
-    downloadCsv(isUncounted ? buildUncountedCsv(rows) : buildCsv(rows), `棚卸し_${config.title}_${storeId || 'store'}_${stamp}.csv`);
+    downloadCsv(isUncounted ? buildUncountedCsv(rows) : buildCsv(rows), `棚卸し_${config.csvName || config.title}_${storeId || 'store'}_${stamp}.csv`);
   };
 
   const showStorefront = kind !== 'warehouse' && !isUncounted;
@@ -180,7 +189,7 @@ const StocktakeItemListModal = ({ kind, items, storeId, onClose }) => {
             <button
               type="button"
               onClick={handleDownload}
-              disabled={rows.length === 0}
+              disabled={loading || rows.length === 0}
               className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border-2 border-gray-200 bg-white px-4 text-sm font-black text-gray-700 transition-colors hover:border-gray-300 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Download size={16} />
@@ -196,6 +205,21 @@ const StocktakeItemListModal = ({ kind, items, storeId, onClose }) => {
             </button>
           </div>
         </div>
+
+        {tabs ? (
+          <div className="flex gap-2 px-6 pt-4">
+            {tabs.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={tab.onSelect}
+                className={`inline-flex h-9 items-center rounded-xl px-3 text-sm font-black transition-colors ${tab.key === kind ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
 
         {config.note ? (
           <p className="mx-6 mt-4 rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold leading-relaxed text-amber-800">{config.note}</p>
@@ -214,8 +238,10 @@ const StocktakeItemListModal = ({ kind, items, storeId, onClose }) => {
         ) : null}
 
         <div className="min-h-0 flex-1 overflow-auto px-6 pb-6 pt-3">
-          {rows.length === 0 ? (
-            <p className="py-10 text-center text-sm font-bold text-gray-400">{isUncounted ? '在庫ありの商品はすべてスキャン済みです。' : '該当する商品はありません。'}</p>
+          {loading ? (
+            <p className="py-10 text-center text-sm font-bold text-gray-400">読み込み中...</p>
+          ) : rows.length === 0 ? (
+            <p className="py-10 text-center text-sm font-bold text-gray-400">{kind === 'uncounted' ? '在庫あり・マイナスの商品はすべてスキャン済みです。' : kind === 'uncountedZero' ? '在庫0でスキャンしていない商品はありません。' : '該当する商品はありません。'}</p>
           ) : visibleRows.length === 0 ? (
             <p className="py-10 text-center text-sm font-bold text-gray-400">絞り込みに合う商品はありません。</p>
           ) : (

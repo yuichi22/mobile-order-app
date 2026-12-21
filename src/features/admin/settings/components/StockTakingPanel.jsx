@@ -11,7 +11,7 @@ import {
   countInStockProducts,
   finalizeStocktake,
   getCompletedStocktakes,
-  getUncountedInStockProducts,
+  getUncountedProducts,
   startStocktake,
   subscribeToActiveStocktake,
   subscribeToStocktakeItems,
@@ -98,7 +98,8 @@ const StockTakingPanel = ({ storeId }) => {
   const [listKind, setListKind] = useState(null);
   // 棚卸し進捗(商品マスターと同じ: 在庫あり点数のうちカウント済み)と、スキャンしなかった商品の一覧。
   const [inStockCountState, setInStockCountState] = useState({ stocktakeId: null, count: null });
-  const [uncountedProducts, setUncountedProducts] = useState(null);
+  // key: uncounted(在庫あり・マイナス) / uncountedZero(在庫0)。開いた時に読み込む。
+  const [uncountedLists, setUncountedLists] = useState({});
   const [uncountedLoading, setUncountedLoading] = useState(false);
   const [uncountedError, setUncountedError] = useState('');
 
@@ -134,21 +135,30 @@ const StockTakingPanel = ({ storeId }) => {
     };
   }, [storeId, activeStocktake?.id]);
 
-  const handleShowUncounted = async () => {
+  const loadUncounted = async (kind) => {
     if (!storeId || !activeStocktake?.id) return;
     setUncountedLoading(true);
     setUncountedError('');
+    setListKind(kind);
     try {
-      const list = await getUncountedInStockProducts(storeId, activeStocktake.id);
-      setUncountedProducts(list);
-      setListKind('uncounted');
+      const list = await getUncountedProducts(storeId, activeStocktake.id, kind === 'uncountedZero' ? 'zero' : 'changes');
+      setUncountedLists((prev) => ({ ...prev, [kind]: list }));
     } catch (error) {
       console.error('failed to load uncounted products', error);
       setUncountedError(`読み込みに失敗しました: ${error?.message || error}`);
+      setListKind(null);
     } finally {
       setUncountedLoading(false);
     }
   };
+
+  const isUncountedKind = listKind === 'uncounted' || listKind === 'uncountedZero';
+  const uncountedTabs = isUncountedKind
+    ? [
+      { key: 'uncounted', label: `在庫あり・マイナス${uncountedLists.uncounted ? `（${uncountedLists.uncounted.length.toLocaleString()}）` : ''}`, onSelect: () => loadUncounted('uncounted') },
+      { key: 'uncountedZero', label: `在庫0${uncountedLists.uncountedZero ? `（${uncountedLists.uncountedZero.length.toLocaleString()}）` : ''}`, onSelect: () => loadUncounted('uncountedZero') }
+    ]
+    : null;
 
   // 完了棚卸しの一覧を読み込む(在高レポート用)。棚卸し終了直後にも更新する。
   useEffect(() => {
@@ -379,11 +389,11 @@ const StockTakingPanel = ({ storeId }) => {
               </div>
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                 <p className="text-[11px] font-bold leading-relaxed text-amber-700">
-                  在庫があるのにスキャンしていない商品は、棚卸し終了で在庫が0になります。
+                  在庫あり・マイナス在庫でスキャンしていない商品は、棚卸し終了で在庫が0になります。在庫0の商品も確認できます。
                 </p>
                 <button
                   type="button"
-                  onClick={handleShowUncounted}
+                  onClick={() => loadUncounted('uncounted')}
                   disabled={uncountedLoading}
                   className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border-2 border-amber-300 bg-white px-4 text-sm font-black text-amber-800 transition-colors hover:border-amber-400 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
@@ -417,7 +427,9 @@ const StockTakingPanel = ({ storeId }) => {
             {listKind ? (
               <StocktakeItemListModal
                 kind={listKind}
-                items={listKind === 'uncounted' ? (uncountedProducts || []) : displayItems}
+                items={isUncountedKind ? (uncountedLists[listKind] || []) : displayItems}
+                tabs={uncountedTabs}
+                loading={isUncountedKind && uncountedLoading}
                 storeId={storeId}
                 onClose={() => setListKind(null)}
               />
