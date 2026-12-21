@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Download, X } from 'lucide-react';
 
 // 棚卸し中のカウント一覧（倉庫カウント済み / 店頭確定済み / 数え直し対象）をモーダルで見せ、CSV で出す。
+// uncounted は「在庫ありなのにスキャンしていない商品」（items には商品データを渡す）。
 
 const toDate = (value) => {
   if (!value) return null;
@@ -42,6 +43,13 @@ const STOCKTAKE_LIST_KINDS = {
     filter: (item) => Boolean(item.needsRecount),
     timeLabel: '更新',
     timeOf: (item) => item.updatedAt
+  },
+  uncounted: {
+    title: 'スキャンしなかった商品',
+    note: '在庫ありなのに、この棚卸しで一度もスキャンされていない商品です。このまま「棚卸し終了」を押すと在庫が0になります。',
+    filter: () => true,
+    timeLabel: '商品の更新',
+    timeOf: (item) => item.updatedAt
   }
 };
 
@@ -66,6 +74,29 @@ const buildCsv = (rows) => {
       item.needsRecount ? '○' : '',
       formatDateTimeFull(item.warehouseCountedAt),
       formatDateTimeFull(item.storefrontConfirmedAt),
+      formatDateTimeFull(item.updatedAt)
+    ].map(csvEscape).join(','));
+  });
+  return lines.join('\r\n');
+};
+
+const buildUncountedCsv = (rows) => {
+  const header = ['商品ID', '商品名', '品番', 'バーコード', '売り場', 'カテゴリー', 'ブランド', 'サイズ', '色', '現在の在庫数', '売価(税込)', '売価(税抜)', '商品の更新日時'];
+  const lines = [header.map(csvEscape).join(',')];
+  rows.forEach((item) => {
+    lines.push([
+      item.productId || item.id,
+      item.name,
+      item.sku,
+      item.barcode,
+      item.salesAreaName,
+      item.categoryName,
+      item.brandName,
+      item.size,
+      item.colorName,
+      Number(item.inventoryQuantity || 0),
+      item.priceTaxIncluded ?? '',
+      item.priceTaxExcluded ?? '',
       formatDateTimeFull(item.updatedAt)
     ].map(csvEscape).join(','));
   });
@@ -101,25 +132,28 @@ const StocktakeItemListModal = ({ kind, items, storeId, onClose }) => {
     return (items || [])
       .filter(config.filter)
       .slice()
-      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ja') || String(a.sku || '').localeCompare(String(b.sku || ''), 'ja'));
-  }, [items, config]);
+      .sort((a, b) => (kind === 'uncounted' ? String(a.salesAreaName || '').localeCompare(String(b.salesAreaName || ''), 'ja') : 0)
+        || String(a.name || '').localeCompare(String(b.name || ''), 'ja') || String(a.sku || '').localeCompare(String(b.sku || ''), 'ja'));
+  }, [items, config, kind]);
 
   const visibleRows = useMemo(() => {
     const q = keyword.trim().toLowerCase();
     if (!q) return rows;
-    return rows.filter((item) => [item.name, item.sku, item.barcode, item.productGroupName, item.size, item.colorName]
+    return rows.filter((item) => [item.name, item.sku, item.barcode, item.productGroupName, item.salesAreaName, item.brandName, item.size, item.colorName]
       .some((v) => String(v || '').toLowerCase().includes(q)));
   }, [rows, keyword]);
 
   if (!config) return null;
 
+  const isUncounted = kind === 'uncounted';
+
   const handleDownload = () => {
     const now = new Date();
     const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
-    downloadCsv(buildCsv(rows), `棚卸し_${config.title}_${storeId || 'store'}_${stamp}.csv`);
+    downloadCsv(isUncounted ? buildUncountedCsv(rows) : buildCsv(rows), `棚卸し_${config.title}_${storeId || 'store'}_${stamp}.csv`);
   };
 
-  const showStorefront = kind !== 'warehouse';
+  const showStorefront = kind !== 'warehouse' && !isUncounted;
 
   return createPortal(
     <div
@@ -137,7 +171,10 @@ const StocktakeItemListModal = ({ kind, items, storeId, onClose }) => {
         <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-6 py-4">
           <div>
             <p className="text-base font-black text-gray-900">{config.title}</p>
-            <p className="mt-0.5 text-xs font-bold text-gray-500">{rows.length.toLocaleString()}件</p>
+            <p className="mt-0.5 text-xs font-bold text-gray-500">
+              {rows.length.toLocaleString()}件
+              {isUncounted ? `（在庫 計${rows.reduce((sum, item) => sum + Math.max(Number(item.inventoryQuantity || 0), 0), 0).toLocaleString()}点）` : ''}
+            </p>
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -160,6 +197,10 @@ const StocktakeItemListModal = ({ kind, items, storeId, onClose }) => {
           </div>
         </div>
 
+        {config.note ? (
+          <p className="mx-6 mt-4 rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold leading-relaxed text-amber-800">{config.note}</p>
+        ) : null}
+
         {rows.length > 0 ? (
           <div className="px-6 pt-4">
             <input
@@ -174,7 +215,7 @@ const StocktakeItemListModal = ({ kind, items, storeId, onClose }) => {
 
         <div className="min-h-0 flex-1 overflow-auto px-6 pb-6 pt-3">
           {rows.length === 0 ? (
-            <p className="py-10 text-center text-sm font-bold text-gray-400">該当する商品はありません。</p>
+            <p className="py-10 text-center text-sm font-bold text-gray-400">{isUncounted ? '在庫ありの商品はすべてスキャン済みです。' : '該当する商品はありません。'}</p>
           ) : visibleRows.length === 0 ? (
             <p className="py-10 text-center text-sm font-bold text-gray-400">絞り込みに合う商品はありません。</p>
           ) : (
@@ -182,7 +223,8 @@ const StocktakeItemListModal = ({ kind, items, storeId, onClose }) => {
               <thead className="sticky top-0 bg-white text-xs font-black text-gray-500">
                 <tr className="border-b border-gray-200">
                   <th className="py-2 pr-3">商品</th>
-                  <th className="py-2 pr-3 text-right">倉庫</th>
+                  {isUncounted ? <th className="py-2 pr-3">売り場</th> : null}
+                  {isUncounted ? <th className="py-2 pr-3 text-right">現在の在庫</th> : <th className="py-2 pr-3 text-right">倉庫</th>}
                   {showStorefront ? <th className="py-2 pr-3 text-right">店頭</th> : null}
                   {showStorefront ? <th className="py-2 pr-3 text-right">確定後販売</th> : null}
                   <th className="py-2 text-right">{config.timeLabel}</th>
@@ -201,8 +243,11 @@ const StocktakeItemListModal = ({ kind, items, storeId, onClose }) => {
                           </p>
                         ) : null}
                       </td>
+                      {isUncounted ? (
+                        <td className="py-2 pr-3 text-xs font-bold text-gray-500">{item.salesAreaName || '-'}</td>
+                      ) : null}
                       <td className="py-2 pr-3 text-right font-bold tabular-nums text-gray-900">
-                        {item.warehouseCountedAt ? num(item.warehouseQuantity) : '-'}
+                        {isUncounted ? num(item.inventoryQuantity) : item.warehouseCountedAt ? num(item.warehouseQuantity) : '-'}
                       </td>
                       {showStorefront ? (
                         <td className="py-2 pr-3 text-right font-bold tabular-nums text-gray-900">

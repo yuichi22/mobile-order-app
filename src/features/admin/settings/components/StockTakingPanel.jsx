@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Archive, List } from 'lucide-react';
+import { Archive, List, ScanSearch } from 'lucide-react';
 
 import { getAuth } from 'firebase/auth';
 
@@ -8,8 +8,10 @@ import LoadingSpinner from '../../../../shared/components/feedback/LoadingSpinne
 import { appConfirm } from '../../../../shared/components/feedback/AppConfirmDialog';
 import {
   computeStocktakeValuation,
+  countInStockProducts,
   finalizeStocktake,
   getCompletedStocktakes,
+  getUncountedInStockProducts,
   startStocktake,
   subscribeToActiveStocktake,
   subscribeToStocktakeItems,
@@ -94,6 +96,11 @@ const StockTakingPanel = ({ storeId }) => {
   const [valuationLoading, setValuationLoading] = useState(false);
   const [valuationError, setValuationError] = useState('');
   const [listKind, setListKind] = useState(null);
+  // 棚卸し進捗(商品マスターと同じ: 在庫あり点数のうちカウント済み)と、スキャンしなかった商品の一覧。
+  const [inStockCountState, setInStockCountState] = useState({ stocktakeId: null, count: null });
+  const [uncountedProducts, setUncountedProducts] = useState(null);
+  const [uncountedLoading, setUncountedLoading] = useState(false);
+  const [uncountedError, setUncountedError] = useState('');
 
   useEffect(() => {
     if (!storeId) return undefined;
@@ -108,6 +115,40 @@ const StockTakingPanel = ({ storeId }) => {
 
     return subscribeToStocktakeItems(storeId, activeStocktake.id, setItems, () => setItems([]));
   }, [storeId, activeStocktake?.id]);
+
+  // 在庫あり点数は件数集計だけ(軽い)。販売で変わるので一定間隔で取り直す。
+  useEffect(() => {
+    const stocktakeId = activeStocktake?.id;
+    if (!storeId || !stocktakeId) return undefined;
+    let cancelled = false;
+    const fetchCount = () => {
+      countInStockProducts(storeId)
+        .then((count) => { if (!cancelled) setInStockCountState({ stocktakeId, count }); })
+        .catch((error) => console.error('failed to count in-stock products', error));
+    };
+    fetchCount();
+    const timer = window.setInterval(fetchCount, 30000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [storeId, activeStocktake?.id]);
+
+  const handleShowUncounted = async () => {
+    if (!storeId || !activeStocktake?.id) return;
+    setUncountedLoading(true);
+    setUncountedError('');
+    try {
+      const list = await getUncountedInStockProducts(storeId, activeStocktake.id);
+      setUncountedProducts(list);
+      setListKind('uncounted');
+    } catch (error) {
+      console.error('failed to load uncounted products', error);
+      setUncountedError(`読み込みに失敗しました: ${error?.message || error}`);
+    } finally {
+      setUncountedLoading(false);
+    }
+  };
 
   // 完了棚卸しの一覧を読み込む(在高レポート用)。棚卸し終了直後にも更新する。
   useEffect(() => {
@@ -245,6 +286,13 @@ const StockTakingPanel = ({ storeId }) => {
   const recountCount = displayItems.filter((item) => item.needsRecount).length;
   const warehouseCountedCount = displayItems.filter((item) => Boolean(item.warehouseCountedAt)).length;
   const storefrontCountedCount = displayItems.filter((item) => Boolean(item.storefrontConfirmedAt)).length;
+  const inStockCount = activeStocktake?.id && inStockCountState.stocktakeId === activeStocktake.id
+    ? inStockCountState.count
+    : null;
+  // 商品マスターの進捗バーと同じ数え方(倉庫カウント済み・店頭確定済みの状態の商品)。
+  const progressCountedCount = displayItems
+    .filter((item) => item.status === 'warehouse_counted' || item.status === 'storefront_counted').length;
+  const progressPct = inStockCount > 0 ? Math.min(100, Math.round((progressCountedCount / inStockCount) * 100)) : 0;
 
   if (activeStocktake === undefined) {
     return (
@@ -314,6 +362,38 @@ const StockTakingPanel = ({ storeId }) => {
               </div>
             ) : null}
 
+            <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/60 px-4 py-3">
+              <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
+                <span className="text-xs font-black tracking-wide text-amber-700">棚卸し進捗</span>
+                <span className="text-xs font-bold text-amber-700">
+                  {inStockCount === null
+                    ? '集計中...'
+                    : <>在庫あり <strong className="font-black tabular-nums">{inStockCount.toLocaleString()}</strong> 点中 <strong className="font-black tabular-nums">{progressCountedCount.toLocaleString()}</strong> 点カウント済み（<span className="tabular-nums">{progressPct}%</span>）</>}
+                </span>
+              </div>
+              <div className="h-2.5 w-full overflow-hidden rounded-full bg-amber-100">
+                <div
+                  className="h-full rounded-full bg-amber-500 transition-all duration-500"
+                  style={{ width: `${inStockCount === null ? 0 : progressPct}%` }}
+                />
+              </div>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] font-bold leading-relaxed text-amber-700">
+                  在庫があるのにスキャンしていない商品は、棚卸し終了で在庫が0になります。
+                </p>
+                <button
+                  type="button"
+                  onClick={handleShowUncounted}
+                  disabled={uncountedLoading}
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border-2 border-amber-300 bg-white px-4 text-sm font-black text-amber-800 transition-colors hover:border-amber-400 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {uncountedLoading ? <LoadingSpinner size={16} /> : <ScanSearch size={16} />}
+                  スキャンしなかった商品を確認
+                </button>
+              </div>
+              {uncountedError ? <p className="mt-2 text-xs font-bold text-red-500">{uncountedError}</p> : null}
+            </div>
+
             <div className="mt-4 grid grid-cols-3 gap-3 text-center">
               {[
                 { kind: 'warehouse', count: warehouseCountedCount, label: '倉庫カウント済み', box: 'bg-gray-50 hover:bg-gray-100', numCls: 'text-gray-900', labelCls: 'text-gray-500' },
@@ -337,7 +417,7 @@ const StockTakingPanel = ({ storeId }) => {
             {listKind ? (
               <StocktakeItemListModal
                 kind={listKind}
-                items={displayItems}
+                items={listKind === 'uncounted' ? (uncountedProducts || []) : displayItems}
                 storeId={storeId}
                 onClose={() => setListKind(null)}
               />

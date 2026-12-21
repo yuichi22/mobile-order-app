@@ -3,6 +3,7 @@ import {
   collection,
   doc,
   documentId,
+  getCountFromServer,
   getDoc,
   getDocs,
   increment,
@@ -113,6 +114,40 @@ export const subscribeToStocktakeItems = (storeId, stocktakeId, onData, onError)
   return onSnapshot(stocktakeItemsRef(storeId, stocktakeId), (snapshot) => {
     onData(snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() })));
   }, onError);
+};
+
+// 棚卸し進捗: 在庫あり(inventoryQuantity>0)の商品数。商品マスターの進捗バーと同じ数え方。
+export const countInStockProducts = async (storeId) => {
+  if (!isValidStoreId(storeId)) return 0;
+  const snap = await getCountFromServer(
+    query(storeCollectionRef(storeId, 'products'), where('inventoryQuantity', '>', 0))
+  );
+  return snap.data().count;
+};
+
+// 在庫ありなのに、この棚卸しで一度もスキャンされていない(items に無い)商品。
+// 棚卸し終了(finalizeStocktake)でこれらの在庫は0になる。
+export const getUncountedInStockProducts = async (storeId, stocktakeId) => {
+  if (!isValidStoreId(storeId) || !stocktakeId) return [];
+  const [productsSnap, itemsSnap] = await Promise.all([
+    getDocs(query(storeCollectionRef(storeId, 'products'), where('inventoryQuantity', '>', 0))),
+    getDocs(stocktakeItemsRef(storeId, stocktakeId))
+  ]);
+  const scannedIds = new Set(itemsSnap.docs.map((docSnap) => docSnap.id));
+  return productsSnap.docs
+    .filter((docSnap) => !scannedIds.has(docSnap.id))
+    .map((docSnap) => {
+      const product = docSnap.data();
+      return {
+        id: docSnap.id,
+        ...buildItemBaseFields({ id: docSnap.id, ...product }),
+        salesAreaName: product.salesAreaName || '',
+        categoryName: product.categoryName || '',
+        brandName: product.brandName || '',
+        inventoryQuantity: Number(product.inventoryQuantity ?? 0),
+        updatedAt: product.updatedAt || null
+      };
+    });
 };
 
 export const getStocktakeItem = async (storeId, stocktakeId, productId) => {
