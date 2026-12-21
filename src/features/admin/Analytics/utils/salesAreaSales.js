@@ -172,6 +172,27 @@ export const sumUnassignedPromoExpense = (transactions = [], resolveItemSalesAre
   }, 0)
 );
 
+// 端数のある金額の並びを円に丸める(最大剰余)。1行ずつ四捨五入すると足して合計とずれるので、
+// 切り捨ててから足りない分を端数の大きい行から1円ずつ足す。行の和は必ず target になる。
+// レジが税率別に値引きを割り振るとき(PosRegister の allocateAmountByWeight)と同じ考え方。
+export const roundToTotal = (values = [], target) => {
+  const goal = Number.isFinite(Number(target))
+    ? Math.round(Number(target))
+    : Math.round(values.reduce((sum, value) => sum + num(value), 0));
+  const result = values.map((value) => Math.floor(num(value)));
+  const order = values
+    .map((value, index) => ({ index, frac: num(value) - result[index], size: Math.abs(num(value)) }))
+    .sort((left, right) => right.frac - left.frac || right.size - left.size || left.index - right.index);
+  let remaining = goal - result.reduce((sum, value) => sum + value, 0);
+  for (let i = 0; remaining > 0 && order.length > 0; i += 1, remaining -= 1) {
+    result[order[i % order.length].index] += 1;
+  }
+  for (let i = 0; remaining < 0 && order.length > 0; i += 1, remaining += 1) {
+    result[order[order.length - 1 - (i % order.length)].index] -= 1;
+  }
+  return result;
+};
+
 // 取引配列を「売り場別売上(＋カテゴリーグループ内訳)」に集計する。
 // 売り場が解決できないアイテムは対象外なので、POSの物販売上のみが残る。
 export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => {
@@ -192,11 +213,26 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
     const netSales = num(transaction?.totalAmount) + num(transaction?.settlementAdjustmentTotal);
     const netRatio = itemSum !== 0 ? netSales / itemSum : 1;
 
+    // 値引き後は会計ごとに円へ丸める(売り場の和＝会計の売上、グループの和＝売り場)。日計全体で
+    // 売り場ごとに丸めると、按分の端数(例: 4,235.75 と 49.25)が両方切り上がって合計より1円多く見える。
+    // 売り場なし('')の明細も丸めの対象に入れ、会計の売上と端数の配り方をそろえる。
+    const buckets = new Map();
     items.forEach((item) => {
-      const { areaId, areaName, groupId, groupName } = resolveItemSalesArea(item);
-      if (!areaId && !areaName) return; // 売り場未解決(メニュー品など)は除外
+      const resolved = resolveItemSalesArea(item);
+      const areaKey = resolved.areaId || resolved.areaName || '';
+      if (!buckets.has(areaKey)) buckets.set(areaKey, { resolved, net: 0, entries: [] });
+      const bucket = buckets.get(areaKey);
+      const amount = getItemLineTotal(item);
+      bucket.net += amount * netRatio;
+      bucket.entries.push({ item, resolved, amount, net: amount * netRatio });
+    });
+    const bucketList = Array.from(buckets.entries());
+    const bucketNet = roundToTotal(bucketList.map(([, bucket]) => bucket.net), netSales);
 
-      const areaKey = areaId || areaName;
+    bucketList.forEach(([areaKey, bucket], bucketIndex) => {
+      if (!areaKey) return; // 売り場未解決(メニュー品など)は除外
+      const { areaId, areaName } = bucket.resolved;
+
       if (!areas.has(areaKey)) {
         areas.set(areaKey, {
           id: areaId || areaName,
@@ -208,29 +244,37 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
           groups: new Map()
         });
       }
-
       const area = areas.get(areaKey);
-      const quantity = Math.max(num(item.quantity), 0);
-      const amount = getItemLineTotal(item);
-      const netAmount = amount * netRatio;
-      area.quantity += quantity;
-      area.total += amount;
-      area.netTotal += netAmount;
+      area.netTotal += bucketNet[bucketIndex];
 
-      const groupKey = groupId || groupName || 'group_unassigned';
-      if (!area.groups.has(groupKey)) {
-        area.groups.set(groupKey, {
-          id: groupId || groupName || 'group_unassigned',
-          name: groupName || 'グループ未設定',
-          quantity: 0,
-          total: 0,
-          netTotal: 0
-        });
-      }
-      const group = area.groups.get(groupKey);
-      group.quantity += quantity;
-      group.total += amount;
-      group.netTotal += netAmount;
+      // グループ内訳も、この売り場の丸めた額に合うように丸める。
+      const groupNets = new Map();
+      bucket.entries.forEach(({ item, resolved, amount, net }) => {
+        const { groupId, groupName } = resolved;
+        const quantity = Math.max(num(item.quantity), 0);
+        area.quantity += quantity;
+        area.total += amount;
+
+        const groupKey = groupId || groupName || 'group_unassigned';
+        if (!area.groups.has(groupKey)) {
+          area.groups.set(groupKey, {
+            id: groupId || groupName || 'group_unassigned',
+            name: groupName || 'グループ未設定',
+            quantity: 0,
+            total: 0,
+            netTotal: 0
+          });
+        }
+        const group = area.groups.get(groupKey);
+        group.quantity += quantity;
+        group.total += amount;
+        groupNets.set(groupKey, (groupNets.get(groupKey) || 0) + net);
+      });
+      const groupKeys = Array.from(groupNets.keys());
+      const groupRounded = roundToTotal(groupKeys.map((key) => groupNets.get(key)), bucketNet[bucketIndex]);
+      groupKeys.forEach((key, index) => {
+        area.groups.get(key).netTotal += groupRounded[index];
+      });
     });
 
     // 販促費(売上訂正で計上する分)を売り場へ割り振る。売り場なし('')は合計側で別に出す。
