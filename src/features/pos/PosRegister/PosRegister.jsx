@@ -176,6 +176,8 @@ export const PosRegister = ({ sessionId, onBack, onComplete, onPaymentResult, on
   // 会員検索（ポイントカードのご案内で、固定電話のお客様に携帯番号をお伺いする画面）。
   // ⚠開いている時だけマウントする(前のお客様の検索結果を持ち越さない)。
   const [memberSearchOpen, setMemberSearchOpen] = useState(false);
+  // 会員バーから開いたときの対象（null なら普通の会員検索）。
+  const [memberSearchFocus, setMemberSearchFocus] = useState(null);
 
   // 会員バーコード(Code128 "MB"+番号)のスキャナ取り込み。
   // イートインの会計画面には商品スキャン欄が無いため、キーボードウェッジの打鍵を直接拾う。
@@ -3007,6 +3009,10 @@ export const PosRegister = ({ sessionId, onBack, onComplete, onPaymentResult, on
         crmSessionNote={crmSessionNote}
         onPickCrmCandidate={(c) => lookupCrmMemberByPersonId?.(c.personId, { fallbackName: c.displayName || null })}
         onOpenMemberSearch={() => setMemberSearchOpen(true)}
+        onOpenMemberDetail={crmMember?.personId ? () => {
+          setMemberSearchFocus({ personId: crmMember.personId, memberCode: crmMember.memberCode || null, displayName: crmMember.displayName || null });
+          setMemberSearchOpen(true);
+        } : undefined}
         onOpenAddItems={sessionId ? openAddItems : undefined}
         isAddItemsOpen={showAddItems}
       />
@@ -3079,8 +3085,10 @@ export const PosRegister = ({ sessionId, onBack, onComplete, onPaymentResult, on
       {memberSearchOpen && (
         <PosMemberSearchModal
           storeId={storeId}
-          onClose={() => setMemberSearchOpen(false)}
+          onClose={() => { setMemberSearchOpen(false); setMemberSearchFocus(null); }}
           onLoadMember={(row) => lookupCrmMemberByPersonId(row?.personId, { fallbackName: row?.displayName })}
+          focusMember={memberSearchFocus}
+          loadedPersonId={crmMember?.personId || ''}
         />
       )}
 

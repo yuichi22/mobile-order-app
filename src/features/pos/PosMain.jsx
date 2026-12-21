@@ -498,6 +498,15 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
   // 会員検索（ポイントカードのご案内で、固定電話のお客様に携帯番号をお伺いする画面）。
   // ⚠開いている時だけマウントする(前のお客様の検索結果を持ち越さない)。
   const [memberSearchOpen, setMemberSearchOpen] = useState(false);
+  // 会員バーから開いたときの対象（null なら普通の会員検索）。
+  const [memberSearchFocus, setMemberSearchFocus] = useState(null);
+  // 会員バー（帯・「詳細」）から、会員検索の詳細をその人で開く。
+  const openCrmMemberDetail = () => {
+    if (!crmMember?.personId) return;
+    setMemberSearchFocus({ personId: crmMember.personId, memberCode: crmMember.memberCode || null, displayName: crmMember.displayName || null });
+    setMemberSearchOpen(true);
+  };
+
   const loadSearchedMember = async (row) => {
     const found = await lookupCrmMemberByPersonId(row?.personId, { fallbackName: row?.displayName });
     if (found) {
@@ -2952,7 +2961,13 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
               crmMember.rank ? '' : 'bg-gray-900'
             }`}
           >
-            <div className="flex min-w-0 items-center gap-3">
+            {/* 帯を押しても「詳細」と同じく、会員検索の詳細（携帯番号・手動付与・累計）を開く。 */}
+            <button
+              type="button"
+              onClick={openCrmMemberDetail}
+              title="会員の詳細を開く"
+              className="flex min-w-0 items-center gap-3 text-left"
+            >
               {crmMember.rank && (
                 <span
                   className="shrink-0 rounded-md bg-black/25 px-2 py-0.5 text-[10px] font-black tracking-[0.12em]"
@@ -2967,7 +2982,15 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
               <span className="shrink-0 rounded-full bg-white/20 px-2.5 py-0.5 text-xs font-black">
                 利用可能 {crmMember.pointBalance.toLocaleString()}pt
               </span>
-            </div>
+            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={openCrmMemberDetail}
+              className="shrink-0 rounded-lg border border-white/60 px-3 py-1 text-xs font-black text-white transition hover:bg-white/15 active:scale-95"
+            >
+              詳細
+            </button>
             <button
               type="button"
               onClick={() => clearCrmMember({ notify: true })}
@@ -2975,6 +2998,7 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
             >
               解除
             </button>
+            </div>
           </div>
         )}
         <div className="mb-4 flex shrink-0 items-center gap-3">
@@ -3769,8 +3793,10 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
     {memberSearchOpen && (
       <PosMemberSearchModal
         storeId={storeId}
-        onClose={() => setMemberSearchOpen(false)}
+        onClose={() => { setMemberSearchOpen(false); setMemberSearchFocus(null); }}
         onLoadMember={loadSearchedMember}
+        focusMember={memberSearchFocus}
+        loadedPersonId={crmMember?.personId || ''}
       />
     )}
 

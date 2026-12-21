@@ -153,7 +153,7 @@ const MemberRow = ({ row, active, onClick }) => (
 // 選んだお客様への操作（携帯番号の登録・スタンプ途中分の付与）。
 // ⚠**personId を key にしてマウントする**こと。お客様を切り替えたときに入力中の金額や
 //   番号が残ると、別の人へ誤って付与してしまう。key を付けておけば React が作り直す。
-const MemberActions = ({ storeId, member, meta, onPatchRow, onLoadMember, onClose }) => {
+const MemberActions = ({ storeId, member, meta, onPatchRow, onLoadMember, onClose, loadedPersonId }) => {
   const [phoneInput, setPhoneInput] = useState('');
   const [phoneBusy, setPhoneBusy] = useState(false);
   const [phoneErr, setPhoneErr] = useState('');
@@ -754,19 +754,35 @@ const MemberActions = ({ storeId, member, meta, onPatchRow, onLoadMember, onClos
           onClick={() => { onLoadMember(member); onClose?.(); }}
           className="h-12 w-full rounded-xl border-2 border-gray-200 bg-white text-sm font-black text-gray-900 hover:bg-gray-100"
         >
-          このお客様を会計に読み込む
+          {/* 会員バーから開いた本人なら「読み込む」ではなく、付与・番号変更を会計の表示へ反映する読み直し。 */}
+          {loadedPersonId && loadedPersonId === member.personId
+            ? '会計の会員情報を読み直す'
+            : 'このお客様を会計に読み込む'}
         </button>
       )}
     </div>
   );
 };
 
-const PosMemberSearchModal = ({ storeId, onClose, onLoadMember }) => {
-  const [q, setQ] = useState('');
+/**
+ * focusMember: 会員バー（会員バーコードを読んだ後の帯）から開いたときの、会計中の会員
+ *   { personId, memberCode, displayName }。開いたらその人を検索して詳細を出す。
+ *   ⚠選ぶのは personId が一致する行だけ（同じ番号・名前の別人を出さない）。
+ *   「1件目を自動選択しない」の原則とは矛盾しない（本人確認はバーコードで済んでいる）。
+ */
+const PosMemberSearchModal = ({ storeId, onClose, onLoadMember, focusMember = null, loadedPersonId = '' }) => {
+  // 会員番号で引く（完全一致なので本人だけが当たる）。番号の無い会員（予約会計から来た人など）はお名前で。
+  const focusQuery = focusMember ? String(focusMember.memberCode || focusMember.displayName || '').trim() : '';
+  const focusPersonId = focusMember?.personId || '';
+  const focusSearchable = !!focusPersonId && focusQuery.replace(/[\s\u3000]+/g, '').length >= MIN_QUERY_LENGTH;
+  const [q, setQ] = useState(focusQuery);
   const [rows, setRows] = useState(null); // null=未検索 / []=0件
   const [meta, setMeta] = useState({ matchCount: 0, truncated: false, pointsPerYen: 0, pointsEnabled: true, stampCardYen: 30000, grantLimitYen: 50000 });
-  const [searching, setSearching] = useState(false);
-  const [searchErr, setSearchErr] = useState('');
+  // 会員バーから開いたときは開いた瞬間から読み込み中（下の effect が検索する）。
+  const [searching, setSearching] = useState(focusSearchable);
+  const [searchErr, setSearchErr] = useState(
+    focusPersonId && !focusSearchable ? 'お名前・お電話番号で検索してください。' : ''
+  );
 
   const [selectedId, setSelectedId] = useState('');
 
@@ -774,6 +790,24 @@ const PosMemberSearchModal = ({ storeId, onClose, onLoadMember }) => {
     () => (rows || []).find((r) => r.personId === selectedId) || null,
     [rows, selectedId]
   );
+
+  /** 検索結果を画面へ。focusId があれば、その人（personId 一致の行だけ）を選ぶ。 */
+  const applyResult = useCallback((res, focusId) => {
+    setRows(res.members);
+    setMeta({
+      matchCount: res.matchCount,
+      truncated: res.truncated,
+      pointsPerYen: res.pointsPerYen,
+      pointsEnabled: res.pointsEnabled,
+      stampCardYen: res.stampCardYen,
+      grantLimitYen: res.grantLimitYen
+    });
+    if (!focusId) return;
+    const hit = res.members.find((r) => r.personId === focusId);
+    if (hit) setSelectedId(hit.personId);
+    // ⚠検索の一覧は Core 側で数分ためてあるので、カードを作ったばかりの人はまだ載っていないことがある。
+    else setSearchErr('このお客様の詳細を読み込めませんでした。少し待ってからもう一度「検索」を押すか、お名前・お電話番号で検索してください。');
+  }, []);
 
   const runSearch = useCallback(async () => {
     const term = q.trim();
@@ -786,22 +820,26 @@ const PosMemberSearchModal = ({ storeId, onClose, onLoadMember }) => {
     setSelectedId('');
     try {
       const res = await searchCrmMembers({ storeId, q: term });
-      setRows(res.members);
-      setMeta({
-        matchCount: res.matchCount,
-        truncated: res.truncated,
-        pointsPerYen: res.pointsPerYen,
-        pointsEnabled: res.pointsEnabled,
-        stampCardYen: res.stampCardYen,
-        grantLimitYen: res.grantLimitYen
-      });
+      // 会員バーから開いて同じ番号で引き直したときは、また本人を選んでおく。
+      applyResult(res, term === focusQuery ? focusPersonId : '');
     } catch (e) {
       setRows(null);
       setSearchErr(coreErrorMessage(e, '検索できませんでした。'));
     } finally {
       setSearching(false);
     }
-  }, [q, storeId]);
+  }, [q, storeId, applyResult, focusQuery, focusPersonId]);
+
+  // 会員バーから開いたら、すぐにその人を検索して詳細を出す（開いた時の1回だけ）。
+  const focusRanRef = useRef(false);
+  useEffect(() => {
+    if (focusRanRef.current || !focusSearchable) return;
+    focusRanRef.current = true;
+    searchCrmMembers({ storeId, q: focusQuery })
+      .then((res) => applyResult(res, focusPersonId))
+      .catch((e) => setSearchErr(coreErrorMessage(e, '検索できませんでした。')))
+      .finally(() => setSearching(false));
+  }, [focusSearchable, storeId, focusQuery, focusPersonId, applyResult]);
 
   /** 検索結果の1行を書き換える（番号を登録したら表示もその場で追従させる）。 */
   const patchRow = useCallback((personId, patch) => {
@@ -818,7 +856,7 @@ const PosMemberSearchModal = ({ storeId, onClose, onLoadMember }) => {
         <div className="flex items-start justify-between gap-4 border-b border-gray-100 px-6 py-4">
           <div className="min-w-0">
             <p className="text-xs font-black uppercase tracking-[0.2em] text-gray-900">Member</p>
-            <h3 className="mt-0.5 text-xl font-black text-gray-900">会員検索・携帯番号の登録</h3>
+            <h3 className="mt-0.5 text-xl font-black text-gray-900">{focusMember ? '会員の詳細' : '会員検索・携帯番号の登録'}</h3>
             <p className="mt-1 text-xs font-bold leading-relaxed text-gray-500">
               お電話番号・お名前・ふりがな・町名で検索できます（スペース区切りで絞り込み）。
             </p>
@@ -910,10 +948,11 @@ const PosMemberSearchModal = ({ storeId, onClose, onLoadMember }) => {
                 onPatchRow={patchRow}
                 onLoadMember={onLoadMember}
                 onClose={onClose}
+                loadedPersonId={loadedPersonId}
               />
             ) : (
               <p className="px-1 py-6 text-xs font-bold text-gray-500">
-                左の一覧からお客様をお選びください。
+                {focusMember && searching ? 'お客様の詳細を読み込んでいます…' : '左の一覧からお客様をお選びください。'}
               </p>
             )}
           </div>
