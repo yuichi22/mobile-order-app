@@ -77,6 +77,7 @@ export const PosRegisterLeft = ({
   onRecheckCrmMember,
   onClearCrmMember,
   onOpenMemberSearch,
+  onOpenMemberDetail,
   onOpenAddItems,
   isAddItemsOpen = false
 }) => {
@@ -134,7 +135,14 @@ export const PosRegisterLeft = ({
               crmMember.rank ? '' : 'bg-gray-900'
             }`}
           >
-            <div className="flex min-w-0 items-center gap-3">
+            {/* 帯を押しても「詳細」と同じく、会員検索の詳細（携帯番号・手動付与・累計）を開く。 */}
+            <button
+              type="button"
+              onClick={() => onOpenMemberDetail?.()}
+              disabled={typeof onOpenMemberDetail !== 'function'}
+              title="会員の詳細を開く"
+              className="flex min-w-0 items-center gap-3 text-left disabled:cursor-default"
+            >
               {crmMember.rank && (
                 <span
                   className="shrink-0 rounded-md bg-black/25 px-2 py-0.5 text-[10px] font-black tracking-[0.12em]"
@@ -150,14 +158,25 @@ export const PosRegisterLeft = ({
               <span className="shrink-0 rounded-full bg-white/20 px-2.5 py-0.5 text-xs font-black">
                 利用可能 {Number(crmMember.pointBalance || 0).toLocaleString()}pt
               </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => onClearCrmMember?.()}
-              className="shrink-0 rounded-lg bg-white/90 px-3 py-1 text-xs font-black text-gray-900 transition hover:bg-white active:scale-95"
-            >
-              解除
             </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {typeof onOpenMemberDetail === 'function' && (
+                <button
+                  type="button"
+                  onClick={onOpenMemberDetail}
+                  className="shrink-0 rounded-lg border border-white/60 px-3 py-1 text-xs font-black text-white transition hover:bg-white/15 active:scale-95"
+                >
+                  詳細
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onClearCrmMember?.()}
+                className="shrink-0 rounded-lg bg-white/90 px-3 py-1 text-xs font-black text-gray-900 transition hover:bg-white active:scale-95"
+              >
+                解除
+              </button>
+            </div>
           </div>
           {/* 友だち追加がまだ(登録未完了)の会員: ポイントは保留・利用不可。QRを読んでもらい「再照会」で解放する(2026-10-10) */}
           {crmMember.registration && crmMember.registration.complete === false && (
