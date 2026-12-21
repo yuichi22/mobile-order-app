@@ -125,17 +125,24 @@ export const countInStockProducts = async (storeId) => {
   return snap.data().count;
 };
 
-// 在庫ありなのに、この棚卸しで一度もスキャンされていない(items に無い)商品。
-// 棚卸し終了(finalizeStocktake)でこれらの在庫は0になる。
-export const getUncountedInStockProducts = async (storeId, stocktakeId) => {
+// この棚卸しで一度もスキャンされていない(items に無い)商品。
+// scope 'changes' = 在庫あり(>0)とマイナス(<0)。棚卸し終了(finalizeStocktake)でこれらの在庫は0になる。
+// scope 'zero'    = 在庫0。終了しても数は変わらないが、登録漏れ・読めなかった商品の確認用(アーカイブ済みは除く)。
+export const getUncountedProducts = async (storeId, stocktakeId, scope = 'changes') => {
   if (!isValidStoreId(storeId) || !stocktakeId) return [];
-  const [productsSnap, itemsSnap] = await Promise.all([
-    getDocs(query(storeCollectionRef(storeId, 'products'), where('inventoryQuantity', '>', 0))),
-    getDocs(stocktakeItemsRef(storeId, stocktakeId))
+  const productsRef = storeCollectionRef(storeId, 'products');
+  const productQueries = scope === 'zero'
+    ? [query(productsRef, where('inventoryQuantity', '==', 0))]
+    : [query(productsRef, where('inventoryQuantity', '>', 0)), query(productsRef, where('inventoryQuantity', '<', 0))];
+  const [itemsSnap, ...productSnaps] = await Promise.all([
+    getDocs(stocktakeItemsRef(storeId, stocktakeId)),
+    ...productQueries.map((q) => getDocs(q))
   ]);
   const scannedIds = new Set(itemsSnap.docs.map((docSnap) => docSnap.id));
-  return productsSnap.docs
+  return productSnaps
+    .flatMap((snap) => snap.docs)
     .filter((docSnap) => !scannedIds.has(docSnap.id))
+    .filter((docSnap) => scope !== 'zero' || docSnap.data().isArchived !== true)
     .map((docSnap) => {
       const product = docSnap.data();
       return {
