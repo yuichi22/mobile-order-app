@@ -33,7 +33,7 @@ import { printDailyClosingReceipt } from './printDailyClosingReceipt';
 import { LINE_POINT_ITEM_ID } from '../../../shared/constants/linePoints';
 import { getAvailableRegisters, getActiveRegisterContext, getDepartmentById, getAvailableDepartments } from '../../pos/utils/registerContext';
 import { buildItemDepartmentResolver, splitTransactionsByDepartment } from '../Analytics/utils/departmentAttribution';
-import { buildItemSalesAreaResolver, buildSalesAreaSales } from '../Analytics/utils/salesAreaSales';
+import { buildItemSalesAreaResolver, buildSalesAreaSales, sumUnassignedPromoExpense } from '../Analytics/utils/salesAreaSales';
 import { DatePanel } from '../../../shared/components/akuto/DateField';
 
 const toDateInputValue = (date) => {
@@ -512,8 +512,12 @@ const DailyClosingPanel = ({ storeId, targetDate, setTargetDate }) => {
   // 売り場別の合計。値引き後(net)は売上合計と同じ考え方(売上値引を引き、販促費は含む)。
   const salesAreaTotals = useMemo(() => ({
     total: salesAreaList.reduce((sum, area) => sum + Number(area.total || 0), 0),
-    netTotal: Math.round(salesAreaList.reduce((sum, area) => sum + Number(area.netTotal ?? area.total ?? 0), 0))
-  }), [salesAreaList]);
+    netTotal: Math.round(salesAreaList.reduce((sum, area) => sum + Number(area.netTotal ?? area.total ?? 0), 0)),
+    // 販促費(経理は売上訂正で計上)の売り場別合計と、売り場の無い商品(飲食メニュー等)に割り振られた分。
+    // 売り場別＋売り場なし＝日計の販促費。
+    promoExpense: salesAreaList.reduce((sum, area) => sum + Number(area.promoExpense || 0), 0),
+    unassignedPromoExpense: sumUnassignedPromoExpense(filteredTransactions, resolveItemSalesArea)
+  }), [salesAreaList, filteredTransactions, resolveItemSalesArea]);
 
   const departmentList = Array.isArray(summary?.departmentList)
     ? summary.departmentList
@@ -1620,6 +1624,11 @@ const handleCloseDay = async (closingCheck = {}) => {
                             値引き前 {formatCurrency(area.total)}
                           </div>
                         )}
+                        {Number(area.promoExpense || 0) !== 0 && (
+                          <div className="text-[11px] font-black text-gray-700">
+                            うち販促費 {formatCurrency(area.promoExpense)}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -1662,6 +1671,27 @@ const handleCloseDay = async (closingCheck = {}) => {
                 <div className="text-sm font-black text-gray-900">
                   {formatCurrency(salesAreaTotals.netTotal)}
                 </div>
+              </div>
+            )}
+
+            {salesAreaList.length > 0 && (salesAreaTotals.promoExpense !== 0 || salesAreaTotals.unassignedPromoExpense !== 0) && (
+              <div className="mt-2 space-y-1 px-4">
+                <div className="flex items-center justify-between text-xs font-bold text-gray-700">
+                  <span>
+                    うち販促費（売り場別の合計）
+                    <span className="ml-2 text-[10px] text-gray-500">会計全体の販促費は商品の金額比で割り振り</span>
+                  </span>
+                  <span className="font-black">{formatCurrency(salesAreaTotals.promoExpense)}</span>
+                </div>
+                {salesAreaTotals.unassignedPromoExpense !== 0 && (
+                  <div className="flex items-center justify-between text-xs font-bold text-gray-700">
+                    <span>
+                      販促費・売り場なし
+                      <span className="ml-2 text-[10px] text-gray-500">飲食メニューなど売り場の無い商品の分</span>
+                    </span>
+                    <span className="font-black">{formatCurrency(salesAreaTotals.unassignedPromoExpense)}</span>
+                  </div>
+                )}
               </div>
             )}
           </div>

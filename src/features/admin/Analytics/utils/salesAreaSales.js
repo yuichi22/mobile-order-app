@@ -83,6 +83,90 @@ export const buildItemSalesAreaResolver = ({
   };
 };
 
+// 会計1件の販促費を売り場へ割り振る(円単位の整数)。
+//  - 商品に付けた販促費(単品割引 lineDiscount.accountingCategory=promo_expense)はその商品の売り場へそのまま。
+//  - 残り(スタンプカード値引きなど会計全体の販促費)は、その会計の商品の金額比で売り場へ割る。
+//    端数は会計ごとに一番金額の大きい売り場へ寄せ、売り場の合計＝その会計の販促費にする。
+//  - 売り場の無い商品(飲食メニューなど)の分はキー ''(売り場なし)に入る。
+// 反対仕訳(取消・返品)は販促費も明細も負なので、負のまま割り振る(日計の販促費合計と同じ扱い)。
+// 戻り値: Map(売り場キー(areaId||areaName、売り場なしは '') → 金額)
+export const allocateTransactionPromoExpense = (transaction = {}, resolveItemSalesArea) => {
+  const result = new Map();
+  const add = (key, amount) => {
+    if (!amount) return;
+    result.set(key, (result.get(key) || 0) + amount);
+  };
+
+  const promoItems = Array.isArray(transaction?.promoExpenseItems) ? transaction.promoExpenseItems : [];
+  const promoTotal = Math.round(
+    num(transaction?.promoExpenseAmount)
+      || promoItems.reduce((sum, item) => sum + num(item?.amount), 0)
+  );
+  if (!promoTotal) return result;
+
+  const sign = promoTotal < 0 ? -1 : 1;
+  const absTotal = Math.abs(promoTotal);
+  const items = Array.isArray(transaction?.items) ? transaction.items : [];
+  const keyOf = (item) => {
+    if (typeof resolveItemSalesArea !== 'function') return '';
+    const { areaId, areaName } = resolveItemSalesArea(item) || {};
+    return areaId || areaName || '';
+  };
+
+  // 1) 単品の販促費はその商品の売り場へ。
+  let lineAbs = 0;
+  items.forEach((item) => {
+    const line = item?.lineDiscount;
+    if (!line || line.accountingCategory !== 'promo_expense') return;
+    const amount = Math.min(Math.abs(Math.round(num(line.amount))), absTotal - lineAbs);
+    if (amount <= 0) return;
+    lineAbs += amount;
+    add(keyOf(item), sign * amount);
+  });
+
+  // 2) 残りは売り場ごとの商品金額の比で割る(端数は金額の大きい売り場へ)。
+  const rest = absTotal - lineAbs;
+  if (rest <= 0) return result;
+
+  const weights = new Map();
+  items.forEach((item) => {
+    const weight = Math.abs(getItemLineTotal(item));
+    if (weight <= 0) return;
+    const key = keyOf(item);
+    weights.set(key, (weights.get(key) || 0) + weight);
+  });
+  const weightTotal = Array.from(weights.values()).reduce((sum, w) => sum + w, 0);
+  if (weightTotal <= 0) {
+    add('', sign * rest);
+    return result;
+  }
+
+  let allocated = 0;
+  let largestKey = null;
+  let largestWeight = -1;
+  weights.forEach((weight, key) => {
+    // 先に乗算してから除算する(比率を先に出すと浮動小数点の誤差が乗る)。
+    const portion = Math.floor((rest * weight) / weightTotal);
+    allocated += portion;
+    add(key, sign * portion);
+    if (weight > largestWeight) {
+      largestWeight = weight;
+      largestKey = key;
+    }
+  });
+  add(largestKey, sign * (rest - allocated));
+  return result;
+};
+
+// 売り場の無い商品(飲食メニューなど)に割り振られた販促費の合計。
+// 売り場別の販促費＋これ＝日計の販促費になる。
+export const sumUnassignedPromoExpense = (transactions = [], resolveItemSalesArea) => (
+  (transactions || []).reduce((sum, transaction) => {
+    if (transaction?.isPaid === false) return sum;
+    return sum + (allocateTransactionPromoExpense(transaction, resolveItemSalesArea).get('') || 0);
+  }, 0)
+);
+
 // 取引配列を「売り場別売上(＋カテゴリーグループ内訳)」に集計する。
 // 売り場が解決できないアイテムは対象外なので、POSの物販売上のみが残る。
 export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => {
@@ -112,6 +196,7 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
           quantity: 0,
           total: 0,
           netTotal: 0,
+          promoExpense: 0,
           groups: new Map()
         });
       }
@@ -139,6 +224,11 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
       group.total += amount;
       group.netTotal += netAmount;
     });
+
+    // 販促費(売上訂正で計上する分)を売り場へ割り振る。売り場なし('')は合計側で別に出す。
+    allocateTransactionPromoExpense(transaction, resolveItemSalesArea).forEach((amount, key) => {
+      if (key && areas.has(key)) areas.get(key).promoExpense += amount;
+    });
   });
 
   // 同名の売り場を1行へ統合する。
@@ -155,6 +245,7 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
         quantity: 0,
         total: 0,
         netTotal: 0,
+        promoExpense: 0,
         groups: new Map()
       });
     }
@@ -162,6 +253,7 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
     merged.quantity += area.quantity;
     merged.total += area.total;
     merged.netTotal += area.netTotal;
+    merged.promoExpense += area.promoExpense;
 
     area.groups.forEach((group, groupKey) => {
       const groupNameKey = String(group.name || '').trim() || groupKey;
@@ -188,6 +280,7 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
       quantity: area.quantity,
       total: area.total,
       netTotal: area.netTotal,
+      promoExpense: area.promoExpense,
       groupList: Array.from(area.groups.values()).sort((left, right) => right.total - left.total)
     }))
     .sort((left, right) => right.total - left.total);
