@@ -220,3 +220,75 @@ export const isAutoFollowedLine = (entries = [], entry = {}) => (
   isNegativeValueLine(entry.item)
   && entries.some((other) => other.txnId === entry.txnId && !isNegativeValueLine(other.item))
 );
+
+// 一部取消(当日・未締めのその場減額)のあとに残す「税率別の税込売上」。
+// 日計の税率別売上は伝票の taxSummary を読むので、明細・合計だけ減らして taxSummary を
+// 古いまま残すと、取消した分が税率別にだけ残る(2026-11-10 HAUS レストランで 1,350円)。
+// 税率ごとに「取消した明細の割引前グロス ÷ その税率の明細グロス」で元の税込を按分して減らす
+// (値引き・金券を含む元の税込額に対して同じ割合なので、残りの税込も元と同じ基準のまま)。
+// 消費税額は呼び出し側で按分済みの値(remainingTax)を使い、税抜＝税込−税額にする。
+const TAX_RATE_KEYS = ['standard', 'reduced'];
+const taxKeyOfItem = (item = {}) => {
+  const type = String(item.salesTaxRateType || item.taxRateType || '').toLowerCase();
+  if (type === 'standard' || type === 'reduced') return type;
+  const rate = Number(item.salesTaxRate ?? item.taxRate ?? 10);
+  return rate === 8 ? 'reduced' : 'standard';
+};
+
+export const buildRemainingTaxFields = ({
+  transaction = {},
+  cancelledEntries = [],
+  remainingTax = {}
+} = {}) => {
+  const summary = transaction.taxSummary || null;
+  const breakdown = transaction.taxBreakdown || null;
+  if (!summary && !breakdown) return {};
+
+  const n = (value) => Number(value || 0);
+  const items = Array.isArray(transaction.items) ? transaction.items : [];
+  const grossByKey = { standard: 0, reduced: 0 };
+  items.forEach((item) => {
+    grossByKey[taxKeyOfItem(item)] += n(item.totalPrice);
+  });
+  const cancelledByKey = { standard: 0, reduced: 0 };
+  cancelledEntries.forEach((entry) => {
+    const item = items[Number(entry.index)] || {};
+    cancelledByKey[taxKeyOfItem(item)] += n(entry.grossAmount);
+  });
+
+  const originalIncl = {
+    standard: n(summary?.standardTaxIncluded ?? breakdown?.standard?.sales ?? transaction.totalStandardIncl),
+    reduced: n(summary?.reducedTaxIncluded ?? breakdown?.reduced?.sales ?? transaction.totalReducedIncl)
+  };
+  const next = {};
+  TAX_RATE_KEYS.forEach((key) => {
+    const gross = grossByKey[key];
+    const ratio = gross > 0 ? Math.min(1, cancelledByKey[key] / gross) : 0;
+    const incl = Math.max(0, originalIncl[key] - Math.round(originalIncl[key] * ratio));
+    const tax = Math.min(incl, Math.max(0, n(key === 'standard' ? remainingTax.standard : remainingTax.reduced)));
+    next[key] = { incl, tax, excl: incl - tax };
+  });
+
+  const standardRate = n(summary?.standardTaxRate ?? breakdown?.standard?.rate ?? transaction.taxRateStandard) || 10;
+  const reducedRate = n(summary?.reducedTaxRate ?? breakdown?.reduced?.rate ?? transaction.taxRateReduced) || 8;
+  return {
+    taxSummary: {
+      ...(summary || {}),
+      standardTaxRate: standardRate,
+      reducedTaxRate: reducedRate,
+      standardTaxIncluded: next.standard.incl,
+      standardTaxExcluded: next.standard.excl,
+      standardTaxAmount: next.standard.tax,
+      reducedTaxIncluded: next.reduced.incl,
+      reducedTaxExcluded: next.reduced.excl,
+      reducedTaxAmount: next.reduced.tax
+    },
+    taxBreakdown: {
+      ...(breakdown || {}),
+      standard: { rate: standardRate, sales: next.standard.incl, baseAmount: next.standard.excl, tax: next.standard.tax },
+      reduced: { rate: reducedRate, sales: next.reduced.incl, baseAmount: next.reduced.excl, tax: next.reduced.tax }
+    },
+    totalStandardIncl: next.standard.incl,
+    totalReducedIncl: next.reduced.incl
+  };
+};
