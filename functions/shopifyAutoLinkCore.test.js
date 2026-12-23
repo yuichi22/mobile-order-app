@@ -126,3 +126,15 @@ test('ずれたときは最後に動いた側に合わせる', () => {
   assert.equal(decideReconcileSide({ pos: 4, shopify: 0, posAtMs: 100, shopifyAtMs: 0 }), 'pos');
   assert.equal(decideReconcileSide({ pos: 4, shopify: 0 }), 'shopify');
 });
+
+test('rejectedSetQuantityIndexes picks setQuantities positions only', async () => {
+  const { rejectedSetQuantityIndexes } = await import('./shopifyAutoLinkCore.js');
+  const errs = [
+    { field: ['input', 'setQuantities', '2', 'inventoryItemId'], message: 'The specified inventory item could not be found.' },
+    { field: ['input', 'setQuantities', '9', 'inventoryItemId'], message: 'out of range' },
+    { field: ['input', 'reason'], message: 'bad reason' },
+    { field: null, message: 'no field' }
+  ];
+  assert.deepEqual([...rejectedSetQuantityIndexes(errs, 5)], [2]);
+  assert.equal(rejectedSetQuantityIndexes([], 5).size, 0);
+});

@@ -102,6 +102,18 @@ export const buildBarcodeSearchQuery = (barcodes = []) => barcodes
 export const isInventoryItemNotFoundError = (error) => /could not be found|does not exist|not found/i
   .test(text(error?.message));
 
+// inventorySetOnHandQuantities の userErrors から、断られた setQuantities の位置(0始まり)を拾う。
+// field は ["input","setQuantities","3","inventoryItemId"] の形。位置が分からないエラーは含めない。
+export const rejectedSetQuantityIndexes = (errors, length) => {
+  const out = new Set();
+  (Array.isArray(errors) ? errors : []).forEach((err) => {
+    const field = Array.isArray(err?.field) ? err.field : [];
+    const index = Number(field[2]);
+    if (field[1] === 'setQuantities' && Number.isInteger(index) && index >= 0 && index < length) out.add(index);
+  });
+  return out;
+};
+
 // 夜間点検でレジと Shopify の数がずれていたとき、どちらに合わせるか(2026-12-01 石原さん決定:
 // 「最後に在庫が動いた側が正」)。通知の取りこぼしがどちら向きでも、後から起きた変化を残す。
 // - newlyLinked: いまバーコードでひも付けた商品は、レジの数を正にする(Shopify で在庫0のまま作った商品で
