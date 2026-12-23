@@ -27,7 +27,7 @@ import {
   setupError,
   toLocationGid
 } from './shopifyInventoryWebhookCore.js';
-import { indexShopifyVariantsByBarcode, planBarcodeAutoLinks, pickShopifyVariantForBarcode, buildBarcodeSearchQuery, isInventoryItemNotFoundError, decideReconcileSide } from './shopifyAutoLinkCore.js';
+import { indexShopifyVariantsByBarcode, planBarcodeAutoLinks, pickShopifyVariantForBarcode, buildBarcodeSearchQuery, isInventoryItemNotFoundError, decideReconcileSide, rejectedSetQuantityIndexes } from './shopifyAutoLinkCore.js';
 
 
 initializeApp();
@@ -5033,6 +5033,17 @@ const recordShopifyPushRejections = async ({ storeRef, errors, chunk, productIds
   }
 };
 
+// いちばん新しく確定した棚卸しの時刻(ミリ秒、無ければ0)。
+const latestCompletedStocktakeAtMs = async (storeRef) => {
+  const snap = await storeRef.collection('stocktakes').where('status', '==', 'completed').get();
+  let latest = 0;
+  snap.docs.forEach((d) => {
+    const ms = tsMillisSafe(d.data()?.completedAt);
+    if (ms > latest) latest = ms;
+  });
+  return latest;
+};
+
 const runShopifyInventoryPush = async ({ storeId, productIds = [], resolveLinkReview = false }) => {
   const normalizedStoreId = String(storeId || '').trim();
   const ids = Array.isArray(productIds)
@@ -5081,32 +5092,34 @@ const runShopifyInventoryPush = async ({ storeId, productIds = [], resolveLinkRe
   let pushed = 0;
   const userErrors = [];
   // 送って、断られた商品(entries の並び)を返す。
+  // inventorySetOnHandQuantities は1件でも断られると(ひも付け先が消えた在庫アイテムなど)まとめて送った
+  // 全件が反映されない(all-or-nothing)。断られた商品を外して残りを送り直す(2026-12-23: HAUS 棚卸し確定の
+  // 送信が Shopify に1件も届かず、夜間点検が棚卸し前の数に戻した件)。
   const sendEntries = async (list) => {
     const rejected = [];
     for (let i = 0; i < list.length; i += 250) {
-      const part = list.slice(i, i + 250);
-      const chunk = part.map((e) => ({ inventoryItemId: e.inventoryItemId, locationId, quantity: e.quantity }));
-      const data = await callShopifyGraphqlWithRetry({
-        shopDomain,
-        accessToken,
-        query: mutation,
-        variables: { input: { reason: 'correction', setQuantities: chunk } }
-      });
-      const errs = data.inventorySetOnHandQuantities?.userErrors || [];
-      const rejectedIndexes = new Set();
-      errs.forEach((err) => {
-        const field = Array.isArray(err?.field) ? err.field : [];
-        const index = Number(field[2]);
-        if (field[1] === 'setQuantities' && Number.isInteger(index) && index >= 0 && index < part.length) {
-          rejectedIndexes.add(index);
-          rejected.push({ entry: part[index], error: err });
+      let part = list.slice(i, i + 250);
+      for (let round = 0; part.length && round < 4; round += 1) {
+        const chunk = part.map((e) => ({ inventoryItemId: e.inventoryItemId, locationId, quantity: e.quantity }));
+        const data = await callShopifyGraphqlWithRetry({
+          shopDomain,
+          accessToken,
+          query: mutation,
+          variables: { input: { reason: 'correction', setQuantities: chunk } }
+        });
+        const errs = data.inventorySetOnHandQuantities?.userErrors || [];
+        if (!errs.length) {
+          pushed += part.length;
+          break;
         }
-      });
-      if (errs.length) {
         userErrors.push(...errs);
         await recordShopifyPushRejections({ storeRef, errors: errs, chunk, productIds: part.map((e) => e.id) });
+        const rejectedIndexes = rejectedSetQuantityIndexes(errs, part.length);
+        // どの商品が断られたか分からないエラーは送り直しても同じなので、このまとまりは諦める。
+        if (!rejectedIndexes.size) break;
+        rejectedIndexes.forEach((index) => rejected.push({ entry: part[index], error: errs.find((err) => Number(err?.field?.[2]) === index) }));
+        part = part.filter((_, index) => !rejectedIndexes.has(index));
       }
-      pushed += part.length - rejectedIndexes.size;
     }
     return rejected;
   };
@@ -5712,10 +5725,14 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
 
   // ずれていた商品は「最後に在庫が動いた側」に合わせる(2026-12-01 石原さん決定)。
   // レジで最後に動いた時刻 = レジ側の入出庫履歴(販売・入庫・調整など。Shopify 由来は除く)と最終販売の新しい方。
+  // 棚卸しの確定も、店の全商品がレジで動いた時刻に入れる(数えた商品は数えた数、数えなかった商品は0に
+  // そろえるため)。これが無いと、確定の送信が Shopify に届かなかったとき、夜間点検が棚卸し前の数に
+  // 戻してしまう(2026-12-23 HAUS)。
   // 履歴が無い商品だけ商品の更新時刻で代用する。
+  const lastStocktakeAtMs = await latestCompletedStocktakeAtMs(storeRef);
   const posMovedAtMs = async (c) => {
     const snap = await storeRef.collection('stockMovements').where('productId', '==', c.productId).get();
-    let latest = Number(c.lastPosSoldAtMs) || 0;
+    let latest = Math.max(Number(c.lastPosSoldAtMs) || 0, lastStocktakeAtMs);
     snap.docs.forEach((d) => {
       const m = d.data() || {};
       if (String(m.type || '').startsWith('shopify_')) return;
