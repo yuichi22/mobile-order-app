@@ -5324,6 +5324,9 @@ const enforcePosOnHandOnShopify = async ({ storeRef, getAccess, itemGid, configu
   }
   const pos = Math.max(Number(product.inventoryQuantity ?? product.quantity ?? 0), 0);
   if (Math.max(onHandTotal, 0) === pos) return 'no change';
+  // HAUS と GROOM HAUS は同じ Shopify・同じロケーション。同じ在庫アイテムを両方の店でひも付けていると、
+  // 互いの数を送り合って止まらなくなるので、そのときは送り直さない(夜間点検に任せる)。
+  if (await isShopifyItemLinkedInOtherStore({ storeRef, itemGid })) return 'shared with another store';
 
   await storeRef.collection('shopifyInventoryPushQueue').doc(productDoc.id).set({
     productId: productDoc.id,
@@ -5344,6 +5347,30 @@ const enforcePosOnHandOnShopify = async ({ storeRef, getAccess, itemGid, configu
     at: FieldValue.serverTimestamp()
   });
   return 'pos resent';
+};
+
+// 同じ Shopify ストアにつながる別の店舗(HAUS と GROOM HAUS)のうち、同じ在庫アイテムをひも付けた商品があるか。
+let shopifySiblingStoresCache = { at: 0, byDomain: new Map() };
+const isShopifyItemLinkedInOtherStore = async ({ storeRef, itemGid }) => {
+  if (Date.now() - shopifySiblingStoresCache.at > 10 * 60 * 1000) {
+    const byDomain = new Map();
+    const storesSnap = await db.collection('stores').get();
+    for (const storeDoc of storesSnap.docs) {
+      const shopify = (await storeDoc.ref.collection('settings').doc('shopify').get()).data() || {};
+      const domain = String(shopify.shopDomain || '').trim().toLowerCase();
+      if (!domain || shopify.inventorySyncEnabled !== true) continue;
+      byDomain.set(domain, [...(byDomain.get(domain) || []), storeDoc.id]);
+    }
+    shopifySiblingStoresCache = { at: Date.now(), byDomain };
+  }
+  const siblings = [...shopifySiblingStoresCache.byDomain.values()].find((ids) => ids.includes(storeRef.id)) || [];
+  for (const otherId of siblings) {
+    if (otherId === storeRef.id) continue;
+    const snap = await db.collection('stores').doc(otherId).collection('products')
+      .where('shopifyInventoryItemId', '==', itemGid).limit(1).get();
+    if (!snap.empty) return true;
+  }
+  return false;
 };
 
 // レジを正にした時刻(この時刻より前の発送・返品は、前の仕組みでレジに写し済みなので足さない)。
