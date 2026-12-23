@@ -1,7 +1,7 @@
 import { initializeApp } from 'firebase-admin/app';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { getAuth } from 'firebase-admin/auth';
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onCall, onRequest, HttpsError } from 'firebase-functions/v2/https';
@@ -19,7 +19,6 @@ import {
   classifyTokenError,
   classifyUserErrors,
   findMissingScopes,
-  fulfillmentVariantGids,
   hasFulfillmentScope,
   isAccessDenied,
   isSubscriptionForStore,
@@ -28,7 +27,18 @@ import {
   toLocationGid
 } from './shopifyInventoryWebhookCore.js';
 import { planStocktakeLiveSync } from './stocktakeLiveSync.js';
-import { indexShopifyVariantsByBarcode, planBarcodeAutoLinks, pickShopifyVariantForBarcode, buildBarcodeSearchQuery, isInventoryItemNotFoundError, decideReconcileSide, rejectedSetQuantityIndexes } from './shopifyAutoLinkCore.js';
+import { indexShopifyVariantsByBarcode, planBarcodeAutoLinks, pickShopifyVariantForBarcode, buildBarcodeSearchQuery, isInventoryItemNotFoundError, rejectedSetQuantityIndexes } from './shopifyAutoLinkCore.js';
+import {
+  REFUND_WEBHOOK_TOPIC,
+  REFUND_TOPIC_HEADER,
+  catchupSinceMs,
+  eventsFromGraphqlOrder,
+  fulfillmentFromWebhook,
+  isTrackedLocation,
+  planFulfillmentEvents,
+  planRefundEvent,
+  refundFromWebhook
+} from './shopifyPosMasterCore.js';
 
 
 initializeApp();
@@ -4037,7 +4047,21 @@ const ensureShopifyInventoryWebhook = async ({ storeId, settings }) => {
   const inventory = await ensureShopifyWebhookTopic({ access, storeId, uri, topic: INVENTORY_WEBHOOK_TOPIC });
   console.log('[shopifyInventoryWebhook] ensured', { storeId, action: inventory.action, removed: inventory.removed });
   const fulfillment = await ensureShopifyFulfillmentWebhooks({ access, storeId, uri });
-  return { status: 'active', uri, subscriptionId: inventory.id, locationName: access.location.name, action: inventory.action, fulfillment };
+  const refund = await ensureShopifyRefundWebhook({ access, storeId, uri });
+  return { status: 'active', uri, subscriptionId: inventory.id, locationName: access.location.name, action: inventory.action, fulfillment, refund };
+};
+
+// 返金の通知(在庫に戻した返品をレジに +する)。注文の読み取り権限(read_orders)が要る。
+// 権限が無い・登録できないときも在庫連携は止めない(返品は夜間点検の読み直しでも拾えないので、店でレジに入庫する)。
+const ensureShopifyRefundWebhook = async ({ access, storeId, uri }) => {
+  try {
+    await ensureShopifyWebhookTopic({ access, storeId, uri, topic: REFUND_WEBHOOK_TOPIC });
+    return { status: 'active', error: null };
+  } catch (error) {
+    const setup = toSetupError(error);
+    console.error('[shopifyInventoryWebhook] refund webhook setup failed', { storeId, code: setup.code, detail: setup.detail });
+    return { status: setup.code === 'scopes' ? 'missingScope' : 'failed', error: setup.toJSON() };
+  }
 };
 
 // 1つの topic について、この店舗向けを1件だけ・正しい送り先で置き、読み戻して確かめる。
@@ -4118,7 +4142,7 @@ const removeShopifyInventoryWebhook = async ({ storeId, settings }) => {
   // 発送の通知は権限が無い店では一覧も読めない(=登録も無い)ので、読めない topic は飛ばす
   const listMine = async () => {
     const found = [];
-    for (const topic of [INVENTORY_WEBHOOK_TOPIC, ...FULFILLMENT_WEBHOOK_TOPICS]) {
+    for (const topic of [INVENTORY_WEBHOOK_TOPIC, ...FULFILLMENT_WEBHOOK_TOPICS, REFUND_WEBHOOK_TOPIC]) {
       let subscriptions;
       try {
         subscriptions = await listShopifyInventoryWebhooks(access, [topic]);
@@ -4148,13 +4172,14 @@ const toSetupError = (error) => (error instanceof ShopifySetupError ? error : se
 
 // settings/shopify.inventoryWebhook に置く状態。画面の「Shopify からの通知」表示と照合レポートが読む。
 // fulfillment は発送の通知の状態({ status: active|missingScope|failed, error })。
-const inventoryWebhookState = ({ status, uri = null, subscriptionId = null, locationName = null, error = null, removed = null, fulfillment = null }) => ({
+const inventoryWebhookState = ({ status, uri = null, subscriptionId = null, locationName = null, error = null, removed = null, fulfillment = null, refund = null }) => ({
   status,
   uri,
   subscriptionId,
   locationName,
   error: error ? error.toJSON() : null,
   fulfillment,
+  refund,
   // OFF にしたとき消した件数(消せなかったときは error に理由)
   removed,
   checkedAt: FieldValue.serverTimestamp()
@@ -5035,16 +5060,6 @@ const recordShopifyPushRejections = async ({ storeRef, errors, chunk, productIds
 };
 
 // いちばん新しく確定した棚卸しの時刻(ミリ秒、無ければ0)。
-const latestCompletedStocktakeAtMs = async (storeRef) => {
-  const snap = await storeRef.collection('stocktakes').where('status', '==', 'completed').get();
-  let latest = 0;
-  snap.docs.forEach((d) => {
-    const ms = tsMillisSafe(d.data()?.completedAt);
-    if (ms > latest) latest = ms;
-  });
-  return latest;
-};
-
 const runShopifyInventoryPush = async ({ storeId, productIds = [], resolveLinkReview = false }) => {
   const normalizedStoreId = String(storeId || '').trim();
   const ids = Array.isArray(productIds)
@@ -5282,8 +5297,10 @@ const linkUnlinkedShopifyItemByBarcode = async ({ storeRef, getAccess, itemGid }
   return 'linked by barcode';
 };
 
-// Shopify の手持ち(on_hand)を読み、レジの在庫をそれに合わせる。在庫通知と発送の通知の両方から呼ぶ。
-const mirrorShopifyOnHandToPos = async ({ storeRef, getAccess, itemGid, configuredLocations, eventLocationId, topic }) => {
+// 在庫通知(Shopify の販売可能数・手持ちが動いた)。レジの数が正なので、Shopify の数はレジへ写さない
+// (2026-12-23 石原さん決定)。Shopify の手持ちがレジと違えば(Shopify 管理画面での手入力など)、
+// レジの数を送り直す(送信キューに積み、1分以内に drain が送る)。ネットの発送・返品は別の通知で増減として受ける。
+const enforcePosOnHandOnShopify = async ({ storeRef, getAccess, itemGid, configuredLocations, eventLocationId }) => {
   const matched = await storeRef.collection('products').where('shopifyInventoryItemId', '==', itemGid).limit(1).get();
   if (matched.empty) {
     // Shopify で同じバーコードの商品を新しく登録した・作り直したとき、ボタンなしでその場でひも付ける。
@@ -5291,13 +5308,10 @@ const mirrorShopifyOnHandToPos = async ({ storeRef, getAccess, itemGid, configur
     return linkUnlinkedShopifyItemByBarcode({ storeRef, getAccess, itemGid });
   }
   const productDoc = matched.docs[0];
-  // 商品単位の在庫同期OFFは inbound(Shopify→POS) も取り込まない。
-  if (productDoc.data()?.shopifyInventorySyncDisabled === true) {
-    return 'product inventory sync disabled';
-  }
+  const product = productDoc.data() || {};
+  if (product.shopifyInventorySyncDisabled === true) return 'product inventory sync disabled';
 
   const access = await getAccess();
-  // on_hand を問い合わせ(対象ロケーション合計)。設定が無ければイベントのロケーションを使用。
   const locationsToSum = configuredLocations.length ? configuredLocations : [eventLocationId];
   let onHandTotal = 0;
   for (const locNum of locationsToSum) {
@@ -5308,74 +5322,261 @@ const mirrorShopifyOnHandToPos = async ({ storeRef, getAccess, itemGid, configur
     const onHand = quantities.find((q) => q.name === 'on_hand');
     onHandTotal += onHand ? Number(onHand.quantity || 0) : 0;
   }
-  onHandTotal = Math.max(onHandTotal, 0);
+  const pos = Math.max(Number(product.inventoryQuantity ?? product.quantity ?? 0), 0);
+  if (Math.max(onHandTotal, 0) === pos) return 'no change';
 
-  const before = Math.max(Number(productDoc.data().inventoryQuantity ?? productDoc.data().quantity ?? 0), 0);
-  const delta = before - onHandTotal; // >0 = 純減(売れた) / <0 = 純増(返品・補充)
-  if (delta === 0) {
-    return 'no change'; // 値一致=自前pushの跳ね返り等。ループ防止
-  }
-
-  const batch = db.batch();
-  batch.set(productDoc.ref, {
-    inventoryQuantity: onHandTotal,
-    quantity: onHandTotal,
-    inventorySource: 'shopify',
-    inventoryUpdatedAt: FieldValue.serverTimestamp(),
+  await storeRef.collection('shopifyInventoryPushQueue').doc(productDoc.id).set({
+    productId: productDoc.id,
+    quantity: pos,
+    status: 'pending',
+    attempts: 0,
+    reason: 'shopify_changed',
+    enqueuedAt: FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp()
   }, { merge: true });
+  await storeRef.collection('inventorySyncLog').doc().set({
+    direction: 'pos_to_shopify',
+    reason: 'shopify_changed',
+    productId: productDoc.id,
+    inventoryItemId: itemGid,
+    shopify: onHandTotal,
+    pos,
+    at: FieldValue.serverTimestamp()
+  });
+  return 'pos resent';
+};
 
-  // 純減時のみ棚卸し連動
-  if (delta > 0) {
+// レジを正にした時刻(この時刻より前の発送・返品は、前の仕組みでレジに写し済みなので足さない)。
+// 無ければ今を書く(切り替え後に最初に通知・点検が来たとき)。
+const ensurePosMasterSinceMs = async (storeRef, settings = null) => {
+  const current = tsMillisSafe(settings?.inventoryPosMasterSince);
+  if (current) return current;
+  const ref = storeRef.collection('settings').doc('shopify');
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = tsMillisSafe(snap.data()?.inventoryPosMasterSince);
+    if (existing) return existing;
+    const now = Date.now();
+    tx.set(ref, { inventoryPosMasterSince: Timestamp.fromMillis(now) }, { merge: true });
+    return now;
+  });
+};
+
+const SHOPIFY_EVENT_MOVEMENT = {
+  fulfillment: { type: 'shopify_fulfillment', note: 'ネットの発送' },
+  fulfillment_cancel: { type: 'shopify_fulfillment_cancel', note: 'ネットの発送を取り消した' },
+  refund: { type: 'shopify_return', note: 'ネットの返品(在庫に戻した)' }
+};
+
+// Shopify の発送・発送の取消・返品を、レジの在庫へ増減として1回だけ足す。
+// key(shopifyInventoryEvents/{key})で、通知と夜間の読み直しのどちらが先でも二重に足さない。
+// lines: [{ inventoryItemId, quantity }]。sign: -1(発送) / 1(取消・返品) / 0(印だけ)。
+// 在庫を変えた商品は送信キューに入り(enqueueShopifyInventoryPush)、レジの数が Shopify へ送られる。
+const applyShopifyInventoryEvent = async ({ storeRef, key, kind, sign, lines = [], source, meta = {} }) => {
+  const eventRef = storeRef.collection('shopifyInventoryEvents').doc(key);
+  const resolved = [];
+  if (sign !== 0) {
+    for (const line of lines) {
+      const itemGid = String(line?.inventoryItemId || '').trim();
+      const quantity = Math.floor(Number(line?.quantity || 0));
+      if (!itemGid || !(quantity > 0)) continue;
+      const snap = await storeRef.collection('products').where('shopifyInventoryItemId', '==', itemGid).limit(1).get();
+      if (snap.empty) continue;
+      resolved.push({ ref: snap.docs[0].ref, productId: snap.docs[0].id, itemGid, quantity });
+    }
+  }
+  // 発送で減った分は、進行中の棚卸しで店頭まで数え終わった商品の店頭数からも引く(終了時の数を合わせる)。
+  let stocktakeId = '';
+  if (sign < 0 && resolved.length) {
     const stocktakeSnap = await storeRef.collection('stocktakes').where('status', '==', 'in_progress').limit(1).get();
-    if (!stocktakeSnap.empty) {
-      const itemRef = storeRef.collection('stocktakes').doc(stocktakeSnap.docs[0].id).collection('items').doc(productDoc.id);
-      const itemSnap = await itemRef.get();
-      if (itemSnap.exists && itemSnap.data().storefrontConfirmedAt) {
-        const confirmedMs = typeof itemSnap.data().storefrontConfirmedAt?.toMillis === 'function' ? itemSnap.data().storefrontConfirmedAt.toMillis() : 0;
+    if (!stocktakeSnap.empty) stocktakeId = stocktakeSnap.docs[0].id;
+  }
+  const movement = SHOPIFY_EVENT_MOVEMENT[kind] || { type: `shopify_${kind}`, note: kind };
+
+  return db.runTransaction(async (tx) => {
+    const eventSnap = await tx.get(eventRef);
+    if (eventSnap.exists) return { status: 'already', applied: 0 };
+    const productSnaps = resolved.length ? await Promise.all(resolved.map((r) => tx.get(r.ref))) : [];
+    const itemRefs = stocktakeId
+      ? resolved.map((r) => storeRef.collection('stocktakes').doc(stocktakeId).collection('items').doc(r.productId))
+      : [];
+    const itemSnaps = itemRefs.length ? await Promise.all(itemRefs.map((ref) => tx.get(ref))) : [];
+
+    const appliedLines = [];
+    resolved.forEach((r, index) => {
+      const productSnap = productSnaps[index];
+      if (!productSnap?.exists) return;
+      const product = productSnap.data() || {};
+      if (product.shopifyInventorySyncDisabled === true) return;
+      const delta = sign * r.quantity;
+      const before = Number(product.inventoryQuantity ?? product.quantity ?? 0);
+      tx.set(r.ref, {
+        inventoryQuantity: FieldValue.increment(delta),
+        quantity: FieldValue.increment(delta),
+        updatedAt: FieldValue.serverTimestamp()
+      }, { merge: true });
+      tx.set(storeRef.collection('stockMovements').doc(), {
+        productId: r.productId,
+        productGroupId: product.productGroupId || '',
+        type: movement.type,
+        quantity: delta,
+        beforeQuantity: before,
+        afterQuantity: before + delta,
+        note: [movement.note, meta.orderName].filter(Boolean).join(' '),
+        source,
+        shopifyEventKey: key,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp()
+      });
+      tx.set(storeRef.collection('inventorySyncLog').doc(), {
+        direction: 'shopify_to_pos',
+        productId: r.productId,
+        inventoryItemId: r.itemGid,
+        before,
+        after: before + delta,
+        delta,
+        kind,
+        eventKey: key,
+        source,
+        at: FieldValue.serverTimestamp()
+      });
+      const itemSnap = itemSnaps[index];
+      if (itemSnap?.exists && itemSnap.data()?.storefrontConfirmedAt) {
+        const confirmedMs = tsMillisSafe(itemSnap.data().storefrontConfirmedAt);
         const within = confirmedMs > 0 && (Date.now() - confirmedMs) <= 60 * 60 * 1000;
-        const patch = { storefrontShelfQuantity: FieldValue.increment(-delta), updatedAt: FieldValue.serverTimestamp() };
+        const patch = { storefrontShelfQuantity: FieldValue.increment(delta), updatedAt: FieldValue.serverTimestamp() };
         if (within) { patch.needsRecount = true; patch.status = 'needs_recount'; }
-        batch.set(itemRef, patch, { merge: true });
+        tx.set(itemRefs[index], patch, { merge: true });
+      }
+      appliedLines.push({ productId: r.productId, inventoryItemId: r.itemGid, delta });
+    });
+
+    tx.create(eventRef, {
+      kind,
+      sign,
+      source,
+      lines: appliedLines,
+      ...meta,
+      appliedAt: FieldValue.serverTimestamp()
+    });
+    return { status: 'ok', applied: appliedLines.length };
+  });
+};
+
+// 発送の通知は variant で来るので、在庫アイテムに直してから足す。
+const resolveVariantLinesToItems = async ({ getAccess, lines }) => {
+  const variantGids = [...new Set(lines.map((l) => l.variantId).filter(Boolean))];
+  if (!variantGids.length) return [];
+  const data = await callShopifyGraphql({
+    ...(await getAccess()),
+    query: 'query FulfilledVariants($ids: [ID!]!) { nodes(ids: $ids) { ... on ProductVariant { id inventoryItem { id } } } }',
+    variables: { ids: variantGids }
+  });
+  const itemByVariant = new Map((data?.nodes || []).filter(Boolean).map((node) => [node.id, node?.inventoryItem?.id || '']));
+  return lines
+    .map((l) => ({ ...l, inventoryItemId: itemByVariant.get(l.variantId) || '' }))
+    .filter((l) => l.inventoryItemId);
+};
+
+const readAppliedEventKeys = async (storeRef, keys) => {
+  const unique = [...new Set(keys)];
+  if (!unique.length) return new Set();
+  const snaps = await db.getAll(...unique.map((key) => storeRef.collection('shopifyInventoryEvents').doc(key)));
+  return new Set(snaps.filter((snap) => snap.exists).map((snap) => snap.id));
+};
+
+const applyFulfillmentToPos = async ({ storeRef, fulfillment, cutoffMs, source, meta = {} }) => {
+  const keys = [`fulfillment_${fulfillment.id}`, `fulfillment_${fulfillment.id}_cancel`];
+  const applied = await readAppliedEventKeys(storeRef, keys);
+  const plans = planFulfillmentEvents({ fulfillment, cutoffMs, applied });
+  const results = [];
+  for (const plan of plans) {
+    const kind = plan.key.endsWith('_cancel') ? 'fulfillment_cancel' : 'fulfillment';
+    const result = await applyShopifyInventoryEvent({ storeRef, key: plan.key, kind, sign: plan.sign, lines: fulfillment.lines, source, meta: { ...meta, fulfillmentId: fulfillment.id } });
+    results.push(`${kind}:${result.status}:${result.applied}`);
+  }
+  return results;
+};
+
+const applyRefundToPos = async ({ storeRef, refund, cutoffMs, configuredLocations, source, meta = {} }) => {
+  const lines = (refund.lines || []).filter((l) => isTrackedLocation(l.locationId, configuredLocations));
+  const tracked = { ...refund, lines };
+  const applied = await readAppliedEventKeys(storeRef, [`refund_${refund.id}`]);
+  const plans = planRefundEvent({ refund: tracked, cutoffMs, applied });
+  const results = [];
+  for (const plan of plans) {
+    const result = await applyShopifyInventoryEvent({ storeRef, key: plan.key, kind: 'refund', sign: plan.sign, lines, source, meta: { ...meta, refundId: refund.id } });
+    results.push(`refund:${result.status}:${result.applied}`);
+  }
+  return results;
+};
+
+const SHOPIFY_INVENTORY_CATCHUP_QUERY = `query($cursor: String, $q: String) {
+  orders(first: 5, after: $cursor, query: $q, sortKey: UPDATED_AT) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      id
+      name
+      fulfillments(first: 5) {
+        id
+        status
+        createdAt
+        updatedAt
+        location { id }
+        fulfillmentLineItems(first: 20) { nodes { quantity lineItem { variant { inventoryItem { id } } } } }
+      }
+      refunds(first: 3) {
+        id
+        createdAt
+        refundLineItems(first: 20) { nodes { quantity restockType location { id } lineItem { variant { inventoryItem { id } } } } }
       }
     }
   }
+}`;
 
-  // 入出庫履歴にも残す。これが無いと Shopify 側の手入力やネット販売でレジの在庫が変わっても
-  // 履歴に出ず、「入庫2・販売2なのに在庫2」のように見える(2026-11 HAUS SOLID BOAT AND TOTE)。
-  batch.set(storeRef.collection('stockMovements').doc(), {
-    productId: productDoc.id,
-    productGroupId: productDoc.data().productGroupId || '',
-    type: 'shopify_sync',
-    quantity: onHandTotal - before,
-    beforeQuantity: before,
-    afterQuantity: onHandTotal,
-    note: String(topic || '').startsWith('fulfillment') ? 'Shopifyの在庫に合わせた(発送)' : 'Shopifyの在庫に合わせた',
-    source: 'shopify_webhook',
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp()
-  });
-
-  batch.set(storeRef.collection('inventorySyncLog').doc(), {
-    direction: 'shopify_to_pos',
-    productId: productDoc.id,
-    inventoryItemId: itemGid,
-    before,
-    after: onHandTotal,
-    delta,
-    topic,
-    at: FieldValue.serverTimestamp()
-  });
-  await batch.commit();
-  return 'ok';
+// 夜間点検の前に、届かなかった発送・取消・返品の通知を Shopify の注文から読み直して先にレジへ足す。
+// これが無いと、売れて発送した商品の在庫がレジに残り、レジの数で Shopify が戻って売り越しになる。
+const catchUpShopifyInventoryEvents = async ({ storeRef, settings, shopDomain, accessToken, configuredLocations }) => {
+  const cutoffMs = await ensurePosMasterSinceMs(storeRef, settings);
+  const startedAtMs = Date.now();
+  const sinceMs = catchupSinceMs({ nowMs: startedAtMs, lastCatchupAtMs: tsMillisSafe(settings.inventoryEventCatchupAt), cutoffMs });
+  const q = `updated_at:>='${new Date(sinceMs).toISOString()}'`;
+  let cursor = null;
+  let pages = 0;
+  let orders = 0;
+  let applied = 0;
+  do {
+    const data = await callShopifyGraphqlWithRetry({ shopDomain, accessToken, query: SHOPIFY_INVENTORY_CATCHUP_QUERY, variables: { cursor, q } });
+    const connection = data.orders || {};
+    for (const order of connection.nodes || []) {
+      orders += 1;
+      const { fulfillments, refunds } = eventsFromGraphqlOrder(order);
+      const meta = { orderName: String(order?.name || ''), orderId: String(order?.id || '').split('/').pop() };
+      for (const fulfillment of fulfillments) {
+        if (!isTrackedLocation(fulfillment.locationId, configuredLocations)) continue;
+        const results = await applyFulfillmentToPos({ storeRef, fulfillment, cutoffMs, source: 'shopify_catchup', meta });
+        applied += results.filter((r) => r.includes(':ok:')).length;
+      }
+      for (const refund of refunds) {
+        const results = await applyRefundToPos({ storeRef, refund, cutoffMs, configuredLocations, source: 'shopify_catchup', meta });
+        applied += results.filter((r) => r.includes(':ok:')).length;
+      }
+    }
+    cursor = connection.pageInfo?.hasNextPage ? connection.pageInfo.endCursor : null;
+    pages += 1;
+  } while (cursor && pages < 400);
+  if (!cursor) {
+    await storeRef.collection('settings').doc('shopify').set({ inventoryEventCatchupAt: Timestamp.fromMillis(startedAtMs) }, { merge: true });
+  }
+  return { orders, applied, complete: !cursor, sinceMs };
 };
 
-// Shopify inventory_levels/update Webhook 受信。Shopifyの在庫変動(売上/キャンセル/返品/手動編集)をPOSへミラーする。
-// 発送(fulfillments/create)・発送の取消(fulfillments/update)も同じ受け口で受ける。発送は手持ちだけが減り
-// 在庫通知が来ないため(販売可能数が変わらない)、発送された商品の手持ちを読み直す。
+// Shopify の通知の受け口。レジの在庫が正(2026-12-23 石原さん決定)。
+// - 発送(fulfillments/create)・発送の取消(fulfillments/update)・返品(refunds/create の restock_type=return)は、
+//   増減だけをレジへ足す(shopifyInventoryEvents/{key} で1回だけ)。足した商品はレジの数が Shopify へ送られる。
+// - 在庫通知(inventory_levels/update)では Shopify の数をレジへ写さない。手持ちがレジと違えばレジの数を送り直す。
 // URLに ?storeId=... を含め、署名は当該店舗の clientSecret で HMAC-SHA256 検証する。
-// available ではなく on_hand を都度問い合わせて採用(引当ノイズ回避)。値一致ならスキップ(自前pushの跳ね返り=ループ防止)。
-// 純減(売れた)時のみ進行中棚卸しの店頭数を減算し1h以内なら数え直し。冪等は X-Shopify-Webhook-Id。
+// 発送で減った分は進行中棚卸しの店頭数からも引き、1h以内なら数え直し。冪等は X-Shopify-Webhook-Id。
 // ロケーションは settings.locationIds[](無ければ locationId) を対象とし合計on_handをミラー(複数ロケーション拡張可)。
 export const shopifyInventoryWebhook = onRequest(
   { region: REGION, cors: false, invoker: 'public' },
@@ -5454,36 +5655,55 @@ export const shopifyInventoryWebhook = onRequest(
         return response.status(200).send('location not tracked');
       }
 
-      // 発送・発送の取消: 手持ちだけが動き在庫通知が来ないので、発送された商品の手持ちを読み直す。
+      // レジの在庫が正(2026-12-23)。発送・発送の取消・返品は増減だけをレジに足す(1件につき1回)。
       if (FULFILLMENT_TOPIC_HEADERS.includes(topic)) {
-        const variantGids = fulfillmentVariantGids(payload);
-        if (!variantGids.length) {
+        const fulfillment = fulfillmentFromWebhook(payload);
+        if (!fulfillment.id || !fulfillment.lines.length) {
           return response.status(200).send('no line items');
         }
-        const data = await callShopifyGraphql({
-          ...(await getAccess()),
-          query: 'query FulfilledVariants($ids: [ID!]!) { nodes(ids: $ids) { ... on ProductVariant { id inventoryItem { id } } } }',
-          variables: { ids: variantGids }
-        });
-        const itemGids = [...new Set((data?.nodes || []).map((node) => node?.inventoryItem?.id).filter(Boolean))];
-        const results = [];
-        for (const itemGid of itemGids) {
-          results.push(await mirrorShopifyOnHandToPos({ storeRef, getAccess, itemGid, configuredLocations, eventLocationId, topic }));
+        if (!isTrackedLocation(fulfillment.locationId, configuredLocations)) {
+          return response.status(200).send('location not tracked');
         }
-        return response.status(200).send(results.join(',') || 'no inventory item');
+        const cutoffMs = await ensurePosMasterSinceMs(storeRef, settings);
+        const lines = await resolveVariantLinesToItems({ getAccess, lines: fulfillment.lines });
+        const results = await applyFulfillmentToPos({
+          storeRef,
+          fulfillment: { ...fulfillment, lines },
+          cutoffMs,
+          source: 'shopify_webhook',
+          meta: { orderId: String(payload.order_id || '') }
+        });
+        return response.status(200).send(results.join(',') || 'nothing to apply');
+      }
+
+      if (topic === REFUND_TOPIC_HEADER) {
+        const refund = refundFromWebhook(payload);
+        if (!refund.id || !refund.lines.length) {
+          return response.status(200).send('no restocked lines');
+        }
+        const cutoffMs = await ensurePosMasterSinceMs(storeRef, settings);
+        const lines = await resolveVariantLinesToItems({ getAccess, lines: refund.lines });
+        const results = await applyRefundToPos({
+          storeRef,
+          refund: { ...refund, lines },
+          cutoffMs,
+          configuredLocations,
+          source: 'shopify_webhook',
+          meta: { orderId: String(payload.order_id || '') }
+        });
+        return response.status(200).send(results.join(',') || 'nothing to apply');
       }
 
       const inventoryItemNumericId = String(payload.inventory_item_id || '').trim();
       if (!inventoryItemNumericId) {
         return response.status(200).send('no inventory item');
       }
-      const result = await mirrorShopifyOnHandToPos({
+      const result = await enforcePosOnHandOnShopify({
         storeRef,
         getAccess,
         itemGid: `gid://shopify/InventoryItem/${inventoryItemNumericId}`,
         configuredLocations,
-        eventLocationId,
-        topic
+        eventLocationId
       });
       return response.status(200).send(result);
     } catch (error) {
@@ -5601,8 +5821,21 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
       .filter(Boolean)
   );
 
-  // レジの在庫は Shopify を走査する「前」に読む。走査(HAUS は数分)の間にレジで売れた・入庫した商品は、
-  // 補正の直前に読み直して数が変わっていれば補正しない(古い Shopify の数でレジを戻さないため)。
+  // 直す前に、届かなかった発送・取消・返品を Shopify の注文から読み直してレジへ足す(レジが正の前提)。
+  // 読み直せなかったとき(注文の読み取り権限が無いなど)は、Shopify へ送るのを見送る(売れた分を戻さないため)。
+  // 夜間は自動で直さない店でも読み直す(売れた分をレジに足すだけなので安全)。
+  let catchup = null;
+  if (autoApply || source === 'scheduled') {
+    try {
+      catchup = await catchUpShopifyInventoryEvents({
+        storeRef, settings, shopDomain, accessToken, configuredLocations: [...locationNumericSet]
+      });
+    } catch (error) {
+      console.error('[runShopifyInventoryReconcile] catch-up failed', { storeId, message: error?.message });
+      catchup = { error: String(error?.message || error).slice(0, 300) };
+    }
+  }
+
   // 未ひも付けの商品もバーコードで自動ひも付けするので、全商品を読む(必要な項目だけ)。
   const productsSnap = await storeRef.collection('products').select(
     'name', 'sku', 'productCode', 'barcode', 'inventoryQuantity', 'quantity',
@@ -5724,35 +5957,11 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
     await batch.commit();
   }
 
-  // ずれていた商品は「最後に在庫が動いた側」に合わせる(2026-12-01 石原さん決定)。
-  // レジで最後に動いた時刻 = レジ側の入出庫履歴(販売・入庫・調整など。Shopify 由来は除く)と最終販売の新しい方。
-  // 棚卸しの確定も、店の全商品がレジで動いた時刻に入れる(数えた商品は数えた数、数えなかった商品は0に
-  // そろえるため)。これが無いと、確定の送信が Shopify に届かなかったとき、夜間点検が棚卸し前の数に
-  // 戻してしまう(2026-12-23 HAUS)。
-  // 履歴が無い商品だけ商品の更新時刻で代用する。
-  const lastStocktakeAtMs = await latestCompletedStocktakeAtMs(storeRef);
-  const posMovedAtMs = async (c) => {
-    const snap = await storeRef.collection('stockMovements').where('productId', '==', c.productId).get();
-    let latest = Math.max(Number(c.lastPosSoldAtMs) || 0, lastStocktakeAtMs);
-    snap.docs.forEach((d) => {
-      const m = d.data() || {};
-      if (String(m.type || '').startsWith('shopify_')) return;
-      const ms = tsMillisSafe(m.createdAt);
-      if (ms > latest) latest = ms;
-    });
-    return latest || Number(c.updatedAtMs) || 0;
-  };
-  const toShopifyIds = []; // レジが正: レジの数を Shopify へ送る
-  const corrections = []; // Shopify が正: レジを Shopify の数にする
-  for (let i = 0; i < candidates.length; i += 20) {
-    const part = candidates.slice(i, i + 20);
-    const times = await Promise.all(part.map((c) => posMovedAtMs(c)));
-    part.forEach((c, idx) => {
-      const side = decideReconcileSide({ ...c, posAtMs: times[idx] });
-      if (side === 'pos') toShopifyIds.push(c.productId);
-      else if (side === 'shopify') corrections.push(c);
-    });
-  }
+  // ずれていた商品は、レジの数を Shopify へ送る(2026-12-23 石原さん決定: レジの在庫が常に正)。
+  // ネットで売れた分は、上の読み直しで先にレジへ足してある。読み直しが失敗したときは送らない。
+  const toShopifyIds = catchup?.error ? [] : candidates.map((c) => c.productId);
+  const corrections = []; // レジを Shopify の数にすることはもう無い(履歴の形を残すため変数だけ置く)
+  const pushBlockedByCatchup = Boolean(catchup?.error) && candidates.length > 0;
 
   // 補正は在庫履歴(stockMovements type=shopify_reconcile)に必ず残す。これが無いと
   // 「毎晩どの商品がShopify都合で何個変わったか」が後から追えず、毎日レポートを見る運用になってしまう。
@@ -5828,6 +6037,9 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
     toPosCount: corrections.length,
     // 走査中にレジ側で数が変わったため補正を見送った件数(次回の点検で拾う)
     skippedChangedCount,
+    // 届かなかった発送・返品の読み直し(orders=読んだ注文・applied=レジに足した件数・error)
+    catchup,
+    pushBlockedByCatchup,
     // 毎晩の確認で見た在庫通知の状態(手動の照合では null)
     inventoryWebhook,
     mismatches
@@ -5849,7 +6061,9 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
           appliedCount,
           pushedToShopifyCount,
           skippedChangedCount,
-          autoLinkedCount: autoLinkedProductIds.length
+          autoLinkedCount: autoLinkedProductIds.length,
+          catchupApplied: Number(catchup?.applied || 0),
+          catchupError: catchup?.error || null
         }
       }, { merge: true });
     } catch (error) {
@@ -5866,6 +6080,8 @@ const runShopifyInventoryReconcile = async ({ storeId, source = 'manual', trigge
     appliedCount,
     pushedToShopifyCount,
     skippedChangedCount,
+    catchup,
+    pushBlockedByCatchup,
     appliedProductIds,
     pushedProductIds,
     reportedRows: mismatches.length,
@@ -5947,7 +6163,7 @@ export const reconcileShopifyInventory = onRequest(
         });
       }
 
-      // apply=true は「まとめて Shopify に合わせる」。夜間の自動補正と同じ処理を今すぐ行う(レジの数を Shopify の手持ちに)。
+      // apply=true は「ずれを直す」。夜間の自動補正と同じ処理を今すぐ行う(届かなかった発送・返品を足してから、レジの数を Shopify へ)。
       const result = await runShopifyInventoryReconcile({
         storeId: normalizedStoreId,
         source: apply === true ? 'manual_apply' : 'manual',
@@ -6217,7 +6433,7 @@ export const scheduledShopifyInventoryReconcile = onSchedule(
             console.error('[scheduledShopifyInventoryReconcile] webhook refresh failed', { storeId, message: error?.message });
             inventoryWebhook = { status: 'failed', error: { title: error?.message || '在庫通知を確かめられませんでした' } };
           }
-          // inventoryReconcileAutoApply=true の店舗は差分を自動補正(POS=Shopify on_hand)。既定OFFはレポートのみ。
+          // inventoryReconcileAutoApply=true の店舗は差分を自動補正(Shopify をレジの数に)。既定OFFはレポートのみ。
           const result = await runShopifyInventoryReconcile({ storeId, source: 'scheduled', autoApply: shopifySettings.inventoryReconcileAutoApply === true, inventoryWebhook, onHandMapCache });
           const { mismatches: _omit, appliedProductIds: _ids, ...logSummary } = result;
           console.log('[scheduledShopifyInventoryReconcile] done', { storeId, ...logSummary });
