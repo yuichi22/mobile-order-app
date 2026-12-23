@@ -391,8 +391,12 @@ const STOCK_MOVEMENT_TYPE_META = {
   // 棚卸しの途中で店頭確定した商品の数を在庫に反映した記録(functions syncStocktakeCountToInventory)。
   stocktake_count: { label: '棚卸し', badgeClass: 'bg-amber-100 text-amber-700', amountClass: 'text-amber-700' },
   shopify_reconcile: { label: 'Shopify補正', badgeClass: 'bg-gray-200 text-gray-600', amountClass: 'text-gray-600' },
-  // Shopify の在庫通知(ネット販売・Shopify 管理画面での手入力など)でレジの在庫を合わせた記録。
-  shopify_sync: { label: 'Shopify反映', badgeClass: 'bg-gray-200 text-gray-600', amountClass: 'text-gray-600' }
+  // Shopify の在庫通知でレジの在庫を Shopify の数に合わせた記録(2026-12-23 まで。今はレジが正なので書かない)。
+  shopify_sync: { label: 'Shopify反映', badgeClass: 'bg-gray-200 text-gray-600', amountClass: 'text-gray-600' },
+  // ネットの発送・発送の取消・返品をレジへ増減として足した記録(functions applyShopifyInventoryEvent)。
+  shopify_fulfillment: { label: 'ネット発送', badgeClass: 'bg-red-100 text-red-700', amountClass: 'text-red-600' },
+  shopify_fulfillment_cancel: { label: 'ネット発送取消', badgeClass: 'bg-gray-200 text-gray-600', amountClass: 'text-gray-600' },
+  shopify_return: { label: 'ネット返品', badgeClass: 'bg-gray-200 text-gray-600', amountClass: 'text-gray-600' }
 };
 
 const getStockMovementTypeMeta = (type) => (
@@ -4626,6 +4630,21 @@ const ShopifyFulfillmentWebhookStatus = ({ fulfillment }) => {
   return <div className="mt-1 text-xs font-bold text-gray-500">発送の通知：未確認。設定を保存し直すか、毎晩の確認で登録します。</div>;
 };
 
+// 返品の通知(在庫に戻した返品をレジに足す)。注文の読み取り権限(read_orders)が要る。
+const ShopifyRefundWebhookStatus = ({ refund }) => {
+  if (refund?.status === 'active') {
+    return <div className="mt-1 text-xs font-black text-gray-700">返品の通知：有効</div>;
+  }
+  if (refund?.status === 'missingScope' || refund?.status === 'failed') {
+    return (
+      <div className="mt-1 text-xs font-bold text-amber-700">
+        返品の通知：登録できていません（{refund?.error?.title || '権限を確かめてください'}）。ネットで在庫に戻した返品は、レジで入庫してください。
+      </div>
+    );
+  }
+  return <div className="mt-1 text-xs font-bold text-gray-500">返品の通知：未確認。毎晩の確認で登録します。</div>;
+};
+
 const ShopifyInventoryWebhookStatus = ({ settings }) => {
   if (!settings?.inventorySyncEnabled) return null;
   const webhook = settings?.inventoryWebhook || null;
@@ -4646,6 +4665,7 @@ const ShopifyInventoryWebhookStatus = ({ settings }) => {
       <div className="mt-2">
         <div className="text-xs font-black text-gray-700">Shopify からの通知：有効{lastReceived}</div>
         <ShopifyFulfillmentWebhookStatus fulfillment={webhook.fulfillment} />
+        <ShopifyRefundWebhookStatus refund={webhook.refund} />
       </div>
     );
   }
@@ -4683,10 +4703,17 @@ const ShopifyNightlyReconcileStatus = ({ settings }) => {
     ? `ずれを直した ${(applied + pushed).toLocaleString()}件（レジを直した ${applied.toLocaleString()}・Shopify を直した ${pushed.toLocaleString()}）${skipped ? `・見送り ${skipped.toLocaleString()}件` : ''}`
     : `ずれ ${mismatched.toLocaleString()}件（自動で直すのは OFF）`;
   const autoLinked = Number(lastRun.autoLinkedCount || 0);
+  const catchupApplied = Number(lastRun.catchupApplied || 0);
   return (
     <div className="mt-2 text-xs font-black text-gray-700">
       夜間の自動点検：最終 {when}・{detail}
+      {catchupApplied > 0 ? `・届いていなかった発送/返品をレジに反映 ${catchupApplied.toLocaleString()}件` : ''}
       {autoLinked > 0 ? `・バーコードで新しくひも付け ${autoLinked.toLocaleString()}件` : ''}
+      {lastRun.catchupError && (
+        <div className="mt-1 text-red-600">
+          Shopify の注文を読み直せなかったため、Shopify へは送っていません（{String(lastRun.catchupError)}）。開発担当に連絡してください。
+        </div>
+      )}
     </div>
   );
 };
@@ -4773,12 +4800,12 @@ export const ShopifySettingsPanel = ({
     URL.revokeObjectURL(url);
   };
 
-  // apply=true: ずれている商品を、最後に在庫が動いた側の数に合わせる(夜間の点検を今すぐ行う)。
+  // apply=true: ずれている商品の Shopify をレジの数に合わせる(夜間の点検を今すぐ行う)。
   const runInventoryReconcile = async ({ apply = false } = {}) => {
     if (!onReconcileInventory || reconcileRunning) return;
     if (apply) {
       const ok = await appConfirm(
-        'ずれている商品を、レジと Shopify のうち最後に在庫が動いた側の数に合わせます。\n途中でレジの数が変わった商品は合わせずに残します。',
+        'ずれている商品の Shopify の在庫を、レジの数に合わせます。\n先に、届いていなかったネットの発送・返品をレジに反映します。',
         { title: 'ずれを直す', okLabel: '直す' }
       );
       if (!ok) return;
@@ -5334,9 +5361,10 @@ export const ShopifySettingsPanel = ({
         <div className="rounded-2xl border-2 border-gray-100 bg-white p-4">
           <div className="text-sm font-black text-gray-700">在庫の差分を確認（リコンサイル）</div>
           <p className="mt-1 text-[11px] font-bold leading-relaxed text-gray-500">
-            レジと Shopify は、どちらかで在庫が動くとすぐ相手に送られます（バーコードが同じ商品は自動でひも付けます）。
-            <br />この確認ボタンはずれを見るだけで、在庫は直しません。ずれがあれば「ずれを直す」で、<span className="text-gray-500">最後に在庫が動いた側の数</span>に合わせます。
-            <br />※毎日深夜03:00にも同じ点検が自動で走り、ずれを直します（送り損ねの穴埋め用）。
+            在庫の正はレジです。レジで在庫が動くとすぐ Shopify に送られます（バーコードが同じ商品は自動でひも付けます）。
+            <br />ネットの発送・発送の取消・返品（在庫に戻したもの）は、その数だけレジに足し引きします。Shopify の管理画面で在庫数を直しても、レジの数に戻ります。在庫の修正はレジで行ってください。
+            <br />この確認ボタンはずれを見るだけで、在庫は直しません。ずれがあれば「ずれを直す」で、Shopify を<span className="text-gray-500">レジの数</span>に合わせます。
+            <br />※毎日深夜03:00にも同じ点検が自動で走り、届いていなかった発送・返品をレジに足してから、ずれを直します。
           </p>
 
           <div className="mt-3 flex items-center gap-3">
@@ -5375,6 +5403,12 @@ export const ShopifySettingsPanel = ({
               {Number(reconcileResult.appliedCount || 0) + Number(reconcileResult.pushedToShopifyCount || 0) > 0 || Number(reconcileResult.skippedChangedCount || 0) > 0
                 ? `ずれを直した商品 ${(Number(reconcileResult.appliedCount || 0) + Number(reconcileResult.pushedToShopifyCount || 0)).toLocaleString()}件（レジを直した ${Number(reconcileResult.appliedCount || 0).toLocaleString()}・Shopify を直した ${Number(reconcileResult.pushedToShopifyCount || 0).toLocaleString()}）${Number(reconcileResult.skippedChangedCount || 0) > 0 ? `（途中でレジの数が変わったため見送り ${Number(reconcileResult.skippedChangedCount).toLocaleString()}件）` : ''}。`
                 : 'ずれは見ただけで、まだ直していません。'}
+              {Number(reconcileResult.catchup?.applied || 0) > 0 && (
+                <><br />届いていなかったネットの発送・返品をレジに反映：{Number(reconcileResult.catchup.applied).toLocaleString()}件。</>
+              )}
+              {reconcileResult.pushBlockedByCatchup && (
+                <><br /><span className="text-red-600">Shopify の注文を読み直せなかったため、Shopify へは送っていません（{String(reconcileResult.catchup?.error || '')}）。</span></>
+              )}
             </div>
           )}
           {reconcileResult?.ok && reconcileApplicableCount > 0 && Number(reconcileResult.appliedCount || 0) + Number(reconcileResult.pushedToShopifyCount || 0) === 0 && (
@@ -5389,7 +5423,7 @@ export const ShopifySettingsPanel = ({
                 {reconcileRunning ? '直しています…（数分かかります）' : `ずれ ${reconcileApplicableCount.toLocaleString()}件を直す`}
               </button>
               <p className="mt-1 text-[11px] font-bold leading-relaxed text-gray-500">
-                最後に在庫が動いた側の数に合わせます。店で数えた数のほうが正しい商品は、下の一覧で数を入れて保存してください。
+                Shopify をレジの数に合わせます。レジの数が違う商品は、先に下の一覧で数を入れて保存してください。
               </p>
             </div>
           )}
