@@ -23,6 +23,7 @@ import {
   buildReversalItems,
   buildReversalTransaction,
   isAutoFollowedLine,
+  buildRemainingTaxFields,
   resolveCancelQuantities
 } from './corrections/correctionModel';
 import { isRecheckoutEligibleTransaction, RECHECKOUT_REASON } from './corrections/recheckoutModel';
@@ -1611,7 +1612,13 @@ export const PosTransactionHistory = ({
           taxAmount: remaining.taxAmountStandard + remaining.taxAmountReduced,
           discountAmount: remaining.discountAmount,
           promoExpenseAmount: remaining.promoExpenseAmount,
-          voucherAmount: remaining.voucherAmount
+          voucherAmount: remaining.voucherAmount,
+          // 税率別(taxSummary/taxBreakdown)も残額に合わせる。日計の税率別売上はここを読む。
+          ...buildRemainingTaxFields({
+            transaction,
+            cancelledEntries,
+            remainingTax: { standard: remaining.taxAmountStandard, reduced: remaining.taxAmountReduced }
+          })
         };
         const crmRefundFields = crmPointsRefund > 0
           ? { crmPointsRefunded: (Number(transaction.crmPointsRefunded) || 0) + crmPointsRefund }
