@@ -70,6 +70,7 @@ import OwnerSetupGuide from './components/OwnerSetupGuide';
 import PeriodSettings from './components/PeriodSettings';
 import QRGenerator from './components/QRGenerator';
 import StockTakingPanel from './components/StockTakingPanel';
+import { LongTermStockPanel, StockValuePanel } from './components/InventoryOverviewPanels';
 import StaffInviteSettings from './components/StaffInviteSettings';
 import CrossSellSettings from './components/CrossSellSettings';
 import ProductMasterSettings, {
@@ -2060,7 +2061,10 @@ const PosDummyTabbedPage = ({ item, productMaster, storeId, defaultTaxRate = 10,
       if (activeDummyTab === 'stockTaking') {
         return <StockTakingPanel storeId={storeId} />;
       }
-      return null;
+      if (activeDummyTab === 'longTermStock') {
+        return <LongTermStockPanel storeId={storeId} />;
+      }
+      return <StockValuePanel storeId={storeId} />;
     }
 
     if (item?.id === 'purchaseManagement') {
