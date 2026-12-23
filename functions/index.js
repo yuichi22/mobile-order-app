@@ -5468,7 +5468,16 @@ const applyShopifyInventoryEvent = async ({ storeRef, key, kind, sign, lines = [
         at: FieldValue.serverTimestamp()
       });
       const itemSnap = itemSnaps[index];
-      if (itemSnap?.exists && itemSnap.data()?.storefrontConfirmedAt) {
+      if (itemSnap?.exists && !itemSnap.data()?.storefrontConfirmedAt && itemSnap.data()?.warehouseCountedAt) {
+        // 倉庫を数えたあと店頭を数える前に発送した: どちらの分か分からないので数は引かず数え直しリストへ(2026-12-23)。
+        tx.set(itemRefs[index], {
+          needsRecount: true,
+          status: 'needs_recount',
+          recountReason: 'sold_before_storefront',
+          soldBeforeStorefront: FieldValue.increment(r.quantity),
+          updatedAt: FieldValue.serverTimestamp()
+        }, { merge: true });
+      } else if (itemSnap?.exists && itemSnap.data()?.storefrontConfirmedAt) {
         const confirmedMs = tsMillisSafe(itemSnap.data().storefrontConfirmedAt);
         const within = confirmedMs > 0 && (Date.now() - confirmedMs) <= 60 * 60 * 1000;
         const patch = { storefrontShelfQuantity: FieldValue.increment(delta), updatedAt: FieldValue.serverTimestamp() };

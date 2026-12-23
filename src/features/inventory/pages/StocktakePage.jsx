@@ -115,6 +115,11 @@ const RecountItemRow = ({ storeId, stocktakeId, item }) => {
       {formatStorefrontBreakdown(item) ? (
         <p className="mt-1 text-[11px] font-bold text-gray-500">{formatStorefrontBreakdown(item)}</p>
       ) : null}
+      {item.recountReason === 'sold_before_storefront' ? (
+        <p className="mt-1 text-[11px] font-bold text-amber-700">
+          店頭を数える前に{Number(item.soldBeforeStorefront || 0).toLocaleString()}点売れました。店頭を数えたあと、倉庫の数も確かめてください。
+        </p>
+      ) : null}
       <div className="mt-3 flex items-center gap-2">
         <input
           type="number"
