@@ -5331,7 +5331,16 @@ const mirrorShopifyOnHandToPos = async ({ storeRef, getAccess, itemGid, configur
     if (!stocktakeSnap.empty) {
       const itemRef = storeRef.collection('stocktakes').doc(stocktakeSnap.docs[0].id).collection('items').doc(productDoc.id);
       const itemSnap = await itemRef.get();
-      if (itemSnap.exists && itemSnap.data().storefrontConfirmedAt) {
+      if (itemSnap.exists && !itemSnap.data().storefrontConfirmedAt && itemSnap.data().warehouseCountedAt) {
+        // 倉庫を数えたあと店頭を数える前に売れた: どちらの分か分からないので数は引かず数え直しリストへ(2026-12-23)。
+        batch.set(itemRef, {
+          needsRecount: true,
+          status: 'needs_recount',
+          recountReason: 'sold_before_storefront',
+          soldBeforeStorefront: FieldValue.increment(delta),
+          updatedAt: FieldValue.serverTimestamp()
+        }, { merge: true });
+      } else if (itemSnap.exists && itemSnap.data().storefrontConfirmedAt) {
         const confirmedMs = typeof itemSnap.data().storefrontConfirmedAt?.toMillis === 'function' ? itemSnap.data().storefrontConfirmedAt.toMillis() : 0;
         const within = confirmedMs > 0 && (Date.now() - confirmedMs) <= 60 * 60 * 1000;
         const patch = { storefrontShelfQuantity: FieldValue.increment(-delta), updatedAt: FieldValue.serverTimestamp() };

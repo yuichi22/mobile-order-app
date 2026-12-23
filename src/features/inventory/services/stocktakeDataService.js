@@ -222,8 +222,10 @@ export const recordStocktakeCount = async (storeId, stocktakeId, product, { loca
       storefrontConfirmedQuantity: confirmedTotal,
       soldDuringStocktake: 0,
       storefrontConfirmedAt: serverTimestamp(),
-      needsRecount: false,
-      status: 'storefront_counted',
+      // 店頭を数える前に売れた商品は、倉庫の数も確かめてもらうため数え直しリストに残す。
+      ...(current.recountReason === 'sold_before_storefront'
+        ? { needsRecount: true, status: 'needs_recount' }
+        : { needsRecount: false, status: 'storefront_counted' }),
       createdAt: current.createdAt || serverTimestamp(),
       updatedAt: serverTimestamp()
     }, { merge: true });
@@ -259,6 +261,7 @@ export const recordStocktakeRecount = async (storeId, stocktakeId, product, { qu
     soldDuringStocktake: 0, // 確定後の販売累計をリセット
     storefrontConfirmedAt: serverTimestamp(),
     needsRecount: false,
+    recountReason: null,
     status: 'storefront_counted',
     createdAt: current.createdAt || serverTimestamp(),
     updatedAt: serverTimestamp()
@@ -485,7 +488,21 @@ export const applyStocktakeSaleAdjustment = async (
     const snapshot = await getDoc(itemRef);
     if (!snapshot.exists()) continue; // 未カウント商品は対象外
     const current = snapshot.data();
-    if (!current.storefrontConfirmedAt) continue; // 店頭未確定は対象外
+    if (!current.storefrontConfirmedAt) {
+      // 倉庫を数えたあと店頭を数える前に売れた: 倉庫の分か店頭の分か分からないので、数は引かずに
+      // 数え直しリストへ(2026-12-23 石原さん決定)。店頭を数えたあと倉庫の数も確かめてもらう。
+      if (current.warehouseCountedAt) {
+        await setDoc(itemRef, {
+          needsRecount: true,
+          status: 'needs_recount',
+          recountReason: 'sold_before_storefront',
+          soldBeforeStorefront: increment(quantity),
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+        result.flaggedForRecount += 1;
+      }
+      continue;
+    }
 
     const confirmedMs = typeof current.storefrontConfirmedAt?.toMillis === 'function'
       ? current.storefrontConfirmedAt.toMillis()
