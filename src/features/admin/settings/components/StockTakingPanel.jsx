@@ -233,7 +233,7 @@ const StockTakingPanel = ({ storeId }) => {
       (async () => {
         try {
           const changedIds = (Array.isArray(results) ? results : [])
-            .filter((r) => Number(r?.beforeQuantity) !== Number(r?.finalQuantity))
+            .filter((r) => Number(r?.liveBeforeQuantity ?? r?.beforeQuantity) !== Number(r?.finalQuantity))
             .map((r) => r.productId)
             .filter(Boolean);
           if (changedIds.length === 0) return;
