@@ -568,6 +568,10 @@ export const finalizeStocktake = async (storeId, stocktakeId, onProgress) => {
     const productData = productMap.get(task.productId) || {};
     // 生の値(マイナスも含む)。Shopify push の変更判定(before≠final)で負→0を拾うため。
     const beforeQuantity = Number(productData.inventoryQuantity ?? productData.quantity ?? 0);
+    // 店頭確定の時点で在庫へ反映済みの商品は、棚卸し前の数を明細の控えから出す(CSV の「前」用)。
+    const reportBeforeQuantity = task.item?.stocktakeBeforeQuantity != null
+      ? Number(task.item.stocktakeBeforeQuantity)
+      : beforeQuantity;
 
     batch.set(doc(db, 'stores', storeId, 'products', task.productId), {
       inventoryQuantity: task.finalQuantity,
@@ -595,7 +599,9 @@ export const finalizeStocktake = async (storeId, stocktakeId, onProgress) => {
       soldDuringStocktake: task.item?.storefrontConfirmedQuantity != null
         ? Math.max(Math.max(Number(task.item.storefrontConfirmedQuantity), 0) - task.storefrontQuantity, 0)
         : 0,
-      beforeQuantity,
+      beforeQuantity: reportBeforeQuantity,
+      // Shopify へ送るかの判定用(いまの在庫と確定数が違う商品だけ送る)。
+      liveBeforeQuantity: beforeQuantity,
       finalQuantity: task.finalQuantity
     });
 

@@ -27,6 +27,7 @@ import {
   setupError,
   toLocationGid
 } from './shopifyInventoryWebhookCore.js';
+import { planStocktakeLiveSync } from './stocktakeLiveSync.js';
 import { indexShopifyVariantsByBarcode, planBarcodeAutoLinks, pickShopifyVariantForBarcode, buildBarcodeSearchQuery, isInventoryItemNotFoundError, decideReconcileSide, rejectedSetQuantityIndexes } from './shopifyAutoLinkCore.js';
 
 
@@ -10367,5 +10368,61 @@ export const recordEntryEvent = onRequest(
       console.warn('[recordEntryEvent] failed', error?.message);
       return sendJson(response, 200, { ok: false });
     }
+  }
+);
+
+
+// 棚卸しの途中で「店頭確定済み」になった商品は、倉庫＋店頭の数をその場で在庫にする(2026-12-23 石原さん決定)。
+// 在庫が変わると enqueueShopifyInventoryPush が Shopify へ送る。入出庫履歴(type=stocktake_count)を残すので、
+// 夜間点検もレジ側が後から動いたと判断する。倉庫しか数えていない商品・数えなかった商品は終了時に反映。
+// 棚卸し前の数は明細の stocktakeBeforeQuantity に控え、終了時の結果(前後の在庫)に使う。
+export const syncStocktakeCountToInventory = onDocumentWritten(
+  {
+    region: REGION,
+    database: FIRESTORE_DATABASE_ID,
+    document: 'stores/{storeId}/stocktakes/{stocktakeId}/items/{productId}'
+  },
+  async (event) => {
+    const after = event.data?.after?.exists ? event.data.after.data() : null;
+    const before = event.data?.before?.exists ? event.data.before.data() : null;
+    const target = planStocktakeLiveSync(before, after);
+    if (target === null) return;
+
+    const { storeId, stocktakeId, productId } = event.params;
+    const storeRef = db.collection('stores').doc(storeId);
+    const stocktakeSnap = await storeRef.collection('stocktakes').doc(stocktakeId).get();
+    if (stocktakeSnap.data()?.status !== 'in_progress') return;
+
+    const productRef = storeRef.collection('products').doc(productId);
+    const itemRef = event.data.after.ref;
+    await db.runTransaction(async (tx) => {
+      const [productSnap, itemSnap] = await Promise.all([tx.get(productRef), tx.get(itemRef)]);
+      if (!productSnap.exists || !itemSnap.exists) return;
+      const product = productSnap.data() || {};
+      const current = Number(product.inventoryQuantity ?? product.quantity ?? 0);
+      if (current === target) return;
+      if (itemSnap.data()?.stocktakeBeforeQuantity === undefined) {
+        tx.set(itemRef, { stocktakeBeforeQuantity: current }, { merge: true });
+      }
+      tx.set(productRef, {
+        inventoryQuantity: target,
+        quantity: target,
+        updatedAt: FieldValue.serverTimestamp()
+      }, { merge: true });
+      tx.set(storeRef.collection('inventory').doc(productId), {
+        productId, quantity: target, updatedAt: FieldValue.serverTimestamp()
+      }, { merge: true });
+      tx.set(storeRef.collection('stockMovements').doc(), {
+        productId,
+        type: 'stocktake_count',
+        quantity: target - current,
+        beforeQuantity: current,
+        afterQuantity: target,
+        note: '棚卸し(店頭確定)の数を反映',
+        stocktakeId,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp()
+      });
+    });
   }
 );
