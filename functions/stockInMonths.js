@@ -20,7 +20,7 @@ const positive = (v) => {
 const str = (v) => String(v ?? "").trim();
 
 /** 商品の今の原価(税抜)。原価が無ければ掛け率 × 税抜定価。出せなければ null */
-export function currentUnitCost(product, brand, supplier, area, group = null) {
+export function currentUnitCost(product, brand, supplier, area, group = null, category = null) {
   const taxRate = toNum(product?.taxRate) ?? 10;
   const excl = positive(product?.costTaxExcluded);
   if (excl !== null) return Math.round(excl);
@@ -30,6 +30,7 @@ export function currentUnitCost(product, brand, supplier, area, group = null) {
     positive(product?.supplierCostRate) ??
     positive(brand?.defaultCostRate) ??
     positive(supplier?.defaultCostRate) ??
+    positive(category?.costRate) ??
     positive(group?.costRate) ??
     positive(area?.costRate);
   if (rate === null) return null;
@@ -63,6 +64,7 @@ export function summarizeStockIns(stockIns, ctx) {
         supplierId ? ctx.suppliers.get(supplierId) : null,
         areaId ? ctx.areas.get(areaId) : null,
         str(product.categoryGroupId) && ctx.groups ? ctx.groups.get(str(product.categoryGroupId)) : null,
+        str(product.categoryId) && ctx.categories ? ctx.categories.get(str(product.categoryId)) : null,
       );
 
     let m = months.get(s.month);

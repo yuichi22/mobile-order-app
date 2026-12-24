@@ -73,6 +73,11 @@ export const resolveCurrentUnitCost = async (storeRef, product = {}) => {
       if (rate !== null) source = 'supplier_rate';
     }
   }
+  if (rate === null && product.categoryId) {
+    const categorySnap = await storeRef.collection('productCategories').doc(String(product.categoryId)).get();
+    rate = pickRate(categorySnap.exists ? categorySnap.data()?.costRate : null);
+    if (rate !== null) source = 'category_rate';
+  }
   if (rate === null && product.categoryGroupId) {
     const groupSnap = await storeRef.collection('productCategoryGroups').doc(String(product.categoryGroupId)).get();
     rate = pickRate(groupSnap.exists ? groupSnap.data()?.costRate : null);

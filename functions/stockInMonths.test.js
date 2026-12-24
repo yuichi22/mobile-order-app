@@ -74,3 +74,9 @@ test("currentUnitCost: カテゴリーグループの原価率は仕入先の次
   assert.equal(currentUnitCost(product, null, { defaultCostRate: 50 }, { costRate: 60 }, { costRate: 40 }), 500);
   assert.equal(currentUnitCost(product, null, null, { costRate: 60 }, null), 600);
 });
+
+test("currentUnitCost: カテゴリーの原価率はカテゴリーグループより先", () => {
+  const product = { priceTaxExcluded: 1000 };
+  assert.equal(currentUnitCost(product, null, null, { costRate: 60 }, { costRate: 40 }, { costRate: 30 }), 300);
+  assert.equal(currentUnitCost(product, null, { defaultCostRate: 50 }, null, null, { costRate: 30 }), 500);
+});

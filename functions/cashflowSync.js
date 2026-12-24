@@ -112,10 +112,14 @@ const positive = (v) => {
   return v !== null && v !== undefined && v !== "" && Number.isFinite(n) && n > 0 ? n : null;
 };
 
-// 原価(税抜)が 0 や未設定の商品は、税抜定価 × 掛け率(商品 > ブランド > 仕入先 > カテゴリーグループ > 売り場)で出す。
+// 原価(税抜)が 0 や未設定の商品は、税抜定価 × 掛け率(商品 > ブランド > 仕入先 > カテゴリー > カテゴリーグループ > 売り場)で出す。
 // resolveCurrentUnitCost は原価 0 を「原価 0」として扱うため、資金繰り向けにはここで掛け率へ回す
 async function rateBasedUnitCost(storeRef, product, brand, supplier) {
   let rate = positive(product.supplierCostRate) ?? positive(brand?.defaultCostRate) ?? positive(supplier?.defaultCostRate);
+  if (rate === null && product.categoryId) {
+    const category = await storeRef.collection("productCategories").doc(String(product.categoryId)).get();
+    rate = positive(category.exists ? category.data().costRate : null);
+  }
   if (rate === null && product.categoryGroupId) {
     const group = await storeRef.collection("productCategoryGroups").doc(String(product.categoryGroupId)).get();
     rate = positive(group.exists ? group.data().costRate : null);
@@ -288,12 +292,13 @@ export async function stockInMonthsFor(storeId, fromMonth, toMonth) {
   const start = new Date(`${fromMonth}-01T00:00:00+09:00`);
   const [ty, tm] = toMonth.split("-").map(Number);
   const end = new Date(`${tm === 12 ? ty + 1 : ty}-${String(tm === 12 ? 1 : tm + 1).padStart(2, "0")}-01T00:00:00+09:00`);
-  const [snap, brands, suppliers, areas, groups] = await Promise.all([
+  const [snap, brands, suppliers, areas, groups, categories] = await Promise.all([
     storeRef.collection("stockIns").where("createdAt", ">=", start).where("createdAt", "<", end).get(),
     storeRef.collection("brands").get(),
     storeRef.collection("suppliers").get(),
     storeRef.collection("productSalesAreas").get(),
     storeRef.collection("productCategoryGroups").get(),
+    storeRef.collection("productCategories").get(),
   ]);
   const stockIns = snap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
@@ -327,6 +332,7 @@ export async function stockInMonthsFor(storeId, fromMonth, toMonth) {
     suppliers: toMap(suppliers),
     areas: toMap(areas),
     groups: toMap(groups),
+    categories: toMap(categories),
   });
   // 入庫の無い月も「0件」として送る（取り消しで空になった月を資金繰り側で消すため）
   return monthRange(fromMonth, toMonth).map(
