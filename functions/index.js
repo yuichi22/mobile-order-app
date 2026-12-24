@@ -6822,6 +6822,19 @@ export const scheduledShopifyEcOrdersSync = onSchedule(
 );
 
 
+// カート明細の単価。セット価格・「代金をいただかない（セット・コースに含む）」の明細は
+// 0円が正しい値なので、0 を「未設定」とみなして通常価格へ戻さない。
+// （以前は unitPrice || menuData.price で 0円のセット明細が通常価格で計上されていた）
+const resolveCartLineUnitPrice = (item = {}, fallbackPrice = 0) => {
+  const isCrossSell = item?.appliedPriceMode === 'crossSell';
+  const raw = item?.unitPrice;
+  const hasUnitPrice = raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw));
+
+  if (isCrossSell && hasUnitPrice) return Math.max(Number(raw), 0);
+
+  return Number(item?.unitPrice || item?.price || fallbackPrice || 0);
+};
+
 export const createPrepayOrder = onRequest({ region: REGION, cors: true }, async (req, res) => {
   try {
     const authUser = await verifyRequestUser(req);
@@ -6861,7 +6874,7 @@ export const createPrepayOrder = onRequest({ region: REGION, cors: true }, async
 
     const orderItems = cart.map((item, index) => {
       const quantity = Math.max(Number(item.quantity || 0), 0);
-      const unitPrice = Number(item.unitPrice || item.price || 0);
+      const unitPrice = resolveCartLineUnitPrice(item);
       const taxIncludedAmount = quantity * unitPrice;
       const menuData = menuSnapshots[index]?.exists ? menuSnapshots[index].data() || {} : {};
 
@@ -6875,6 +6888,7 @@ export const createPrepayOrder = onRequest({ region: REGION, cors: true }, async
         categoryId: String(item.category || item.categoryId || menuData.category || ''),
         appliedPriceMode: item.appliedPriceMode === 'crossSell' ? 'crossSell' : 'normal',
         priceLabelText: String(item.priceLabelText || ''),
+        includedInPrice: item.appliedPriceMode === 'crossSell' && item.includedInPrice === true,
         originalPrice: item.originalPrice ?? null,
         originalPriceLabelText: String(item.originalPriceLabelText || ''),
         selectedOptions: Array.isArray(item.selectedOptions) ? item.selectedOptions : [],
@@ -7280,11 +7294,12 @@ export const createPostpayOrder = onRequest(
         name: String(item.name || ''),
         kitchenName: String(item.kitchenName || ''),
         quantity: Math.max(Number(item.quantity || 0), 0),
-        unitPrice: Number(item.unitPrice || item.price || 0),
+        unitPrice: resolveCartLineUnitPrice(item),
         category: String(item.category || item.categoryId || ''),
         categoryId: String(item.category || item.categoryId || ''),
         appliedPriceMode: item.appliedPriceMode === 'crossSell' ? 'crossSell' : 'normal',
         priceLabelText: String(item.priceLabelText || ''),
+        includedInPrice: item.appliedPriceMode === 'crossSell' && item.includedInPrice === true,
         originalPrice: item.originalPrice ?? null,
         originalPriceLabelText: String(item.originalPriceLabelText || ''),
         crossSellSourceKey: String(
@@ -7452,7 +7467,7 @@ export const createPostpayOrder = onRequest(
             ? cartItem.selectedOptions
             : [];
 
-          const unitPrice = Number(cartItem.unitPrice || menuData.price || 0);
+          const unitPrice = resolveCartLineUnitPrice(cartItem, menuData.price);
           const taxIncludedAmount = quantity * unitPrice;
 
           orderItems.push({
@@ -7466,6 +7481,7 @@ export const createPostpayOrder = onRequest(
             categoryId: String(cartItem.categoryId || cartItem.category || menuData.category || ''),
             appliedPriceMode: cartItem.appliedPriceMode === 'crossSell' ? 'crossSell' : 'normal',
             priceLabelText: String(cartItem.priceLabelText || ''),
+            includedInPrice: cartItem.appliedPriceMode === 'crossSell' && cartItem.includedInPrice === true,
             originalPrice: cartItem.originalPrice ?? null,
             originalPriceLabelText: String(cartItem.originalPriceLabelText || ''),
             crossSellSourceKey: String(

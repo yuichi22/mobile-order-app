@@ -1,5 +1,6 @@
 // src/features/customer/hooks/useCrossSellFlow.js
 import { useCallback, useMemo, useRef, useState } from 'react';
+import { getIncludedLabel, isIncludedStep } from '../../../shared/utils/crossSellIncluded';
 
 const normalizeId = (value) => String(value || '').trim();
 
@@ -73,6 +74,12 @@ const resolveStepCategory = (step, categories) => {
 const resolveStepTitle = ({ step, group, category }) => {
   if (step?.title) return step.title;
 
+  // 代金をいただかないステップは「いかがですか？」ではなく選んでもらう言い方にする
+  if (isIncludedStep(step)) {
+    const name = step?.type === 'group' ? group?.name : category?.name;
+    return name ? `${name}をお選びください` : 'お好きなものをお選びください';
+  }
+
   if (step?.type === 'group' && group?.name) {
     return `${group.name}はいかがですか？`;
   }
@@ -86,6 +93,8 @@ const resolveStepTitle = ({ step, group, category }) => {
 
 const resolveStepDescription = ({ step }) => {
   if (step?.description) return step.description;
+
+  if (isIncludedStep(step)) return getIncludedLabel(step);
 
   return '';
 };
