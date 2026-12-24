@@ -7751,6 +7751,17 @@ const getCrossSellStepOfferGroups = (step = {}, crossSellSettings = {}) => {
   if (Array.isArray(step.groups)) return step.groups;
   if (Array.isArray(step.offers)) return step.offers;
 
+  // 種類「商品を指定」: 載っている商品 ID で数える（キーはフロントと同じ items:<stepId>）
+  if (String(step?.type || '') === 'items') {
+    const itemIds = normalizeStringArray(
+      (Array.isArray(step?.items) ? step.items : []).map((entry) => entry?.id)
+    );
+
+    return itemIds.length > 0
+      ? [{ id: `items:${step?.id || ''}`, key: `items:${step?.id || ''}`, itemIds }]
+      : [];
+  }
+
   if (String(step?.type || '') === 'group') {
     const groupId = String(step?.groupId || step?.groupKey || '').trim();
 
@@ -7843,6 +7854,19 @@ const getCrossSellOfferGroupKey = (offerGroup = {}) => (
 );
 
 const isCrossSellItemFromOfferGroup = (item = {}, offerGroup = {}, flow = {}) => {
+  if (Array.isArray(offerGroup.itemIds)) {
+    if (!offerGroup.itemIds.includes(String(item?.id || '').trim())) return false;
+
+    const itemFlowId = String(item?.crossSellSourceFlowId || '').trim();
+    const expectedFlowId = String(flow?.id || '').trim();
+    if (expectedFlowId && itemFlowId && expectedFlowId !== itemFlowId) return false;
+
+    const itemGroupKey = String(item?.crossSellSourceGroupKey || '').trim();
+    if (itemGroupKey && itemGroupKey !== String(offerGroup.key || '')) return false;
+
+    return true;
+  }
+
   const offerCategoryIds = getCrossSellOfferGroupCategoryIds(offerGroup);
   const itemCategoryId = getOrderItemCategoryId(item);
 

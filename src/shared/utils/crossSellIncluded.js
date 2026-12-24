@@ -26,3 +26,56 @@ export const getIncludedPriceText = (item, amount) => {
   if (Number(amount || 0) !== 0) return null;
   return String(item?.priceLabelText || '').trim() || DEFAULT_INCLUDED_LABEL;
 };
+
+// ── 種類「商品を指定」のステップ ─────────────────────────────
+// step.type === 'items' のとき、step.items = [{ id, name, included, price }]。
+// included: true は代金をいただかない（0円・表示は includedLabel）。
+// false は price（セット価格）で入る。商品のカテゴリーは問わない（1品ずつ選ぶため、
+// 0円の複製商品を専用カテゴリーに作らなくてよい）。
+export const isItemsStep = (step) => step?.type === 'items';
+
+export const getStepItemEntries = (step) => (
+  isItemsStep(step) && Array.isArray(step?.items)
+    ? step.items
+        .map((entry) => ({
+          id: String(entry?.id || '').trim(),
+          name: String(entry?.name || ''),
+          included: entry?.included === true,
+          price: Number.isFinite(Number(entry?.price)) ? Math.max(Number(entry.price), 0) : 0
+        }))
+        .filter((entry) => entry.id)
+    : []
+);
+
+export const getStepItemIds = (step) => getStepItemEntries(step).map((entry) => entry.id);
+
+export const findStepItemEntry = (step, itemId) => (
+  getStepItemEntries(step).find((entry) => entry.id === String(itemId || '').trim()) || null
+);
+
+// 商品を指定したステップの商品が属するカテゴリー（タブの絞り込みに使う）。
+// menuItemsById が無い・商品が見つからないときは保存時の categoryId を使う。
+export const getStepItemCategoryIds = (step, menuItemsById = {}) => {
+  const ids = new Set();
+  const savedEntries = isItemsStep(step) && Array.isArray(step?.items) ? step.items : [];
+
+  savedEntries.forEach((entry) => {
+    const id = String(entry?.id || '').trim();
+    if (!id) return;
+    const menuItem = menuItemsById?.[id];
+    const categoryId = String(menuItem?.category || menuItem?.categoryId || entry?.categoryId || '').trim();
+    if (categoryId) ids.add(categoryId);
+  });
+
+  return Array.from(ids);
+};
+
+// 商品を指定したステップでの単価と表示名。対象外の商品は null。
+export const resolveItemsStepPrice = (step, itemId) => {
+  const entry = findStepItemEntry(step, itemId);
+  if (!entry) return null;
+
+  return entry.included
+    ? { price: 0, label: getIncludedLabel(step), included: true }
+    : { price: entry.price, label: 'セット価格', included: false };
+};

@@ -36,7 +36,11 @@ import {
   DEFAULT_INCLUDED_LABEL,
   getIncludedLabel,
   getIncludedPriceText,
-  isIncludedStep
+  getStepItemCategoryIds,
+  getStepItemIds,
+  isIncludedStep,
+  isItemsStep,
+  resolveItemsStepPrice
 } from '../../shared/utils/crossSellIncluded';
 
 // 商品マスタに「クロスセル・セット価格」が入っているか（未設定は null / 空）
@@ -180,7 +184,18 @@ const CustomerApp = ({
 
   const safeCategories = Array.isArray(categories) ? categories : [];
   const safeMenuItems = Array.isArray(menuItems) ? menuItems : [];
-  const safeAllMenuItems = Array.isArray(allMenuItems) ? allMenuItems : [];
+  // crossSellStepOnly = 顧客画面では非表示だが「商品を指定」ステップの中だけ選べる商品。
+  // 通常のメニュー・タブ・案内には出さない。
+  const safeAllMenuItems = useMemo(() => (
+    Array.isArray(allMenuItems) ? allMenuItems.filter((item) => !item?.crossSellStepOnly) : []
+  ), [allMenuItems]);
+  const crossSellStepOnlyCategoryIds = useMemo(() => (
+    new Set(
+      (Array.isArray(allMenuItems) ? allMenuItems : [])
+        .filter((item) => item?.crossSellStepOnly && item?.category)
+        .map((item) => String(item.category))
+    )
+  ), [allMenuItems]);
   const safeCart = Array.isArray(cart) ? cart : [];
   const safeMyOrderHistory = Array.isArray(myOrderHistory) ? myOrderHistory : [];
   const isCancelledCrossSellAccountingItem = (item) => (
@@ -391,6 +406,8 @@ useEffect(() => {
     activeCrossSellOfferCategoryIds,
     activeCrossSellOfferGroups,
     isCategoryAllowed,
+    isItemAllowedInStep,
+    allowedCrossSellItemIds,
     handleCartItemAdded,
     skipCurrentCrossSellStep,
     goToPreviousCrossSellStep,
@@ -398,6 +415,7 @@ useEffect(() => {
   } = useCrossSellFlow({
     crossSellSettings,
     categories: orderedCategories,
+    menuItemsById: safeMenuItemsById,
     onMoveCategory: moveToCategory,
 
   onStartFlow: () => {
@@ -455,7 +473,7 @@ const activeCrossSellAvailableCategoryIds = useMemo(() => {
 const headerCategories = useMemo(() => {
   if (isCrossSellActive) {
     return orderedCategories.filter((category) => (
-      visibleCategoryIds.has(category.id)
+      (visibleCategoryIds.has(category.id) || crossSellStepOnlyCategoryIds.has(String(category.id)))
       && allowedCrossSellCategoryIds.includes(category.id)
       && category?.customerTabVisibility !== 'hidden'
     ));
@@ -476,6 +494,7 @@ const headerCategories = useMemo(() => {
 }, [
   activeCrossSellAvailableCategoryIds,
   allowedCrossSellCategoryIds,
+  crossSellStepOnlyCategoryIds,
   isCrossSellActive,
   orderedCategories,
   visibleCategoryIds
@@ -974,6 +993,18 @@ const layoutMode = headerCategories.find((category) => category.id === activeCat
   const getStepOfferGroups = (step) => {
     if (!step) return [];
 
+    if (isItemsStep(step)) {
+      const itemIds = getStepItemIds(step);
+      if (itemIds.length === 0) return [];
+
+      return [{
+        key: `items:${String(step.id || '')}`,
+        type: 'items',
+        itemIds,
+        categoryIds: getStepItemCategoryIds(step, safeMenuItemsById)
+      }];
+    }
+
     if (step.type === 'group' && step.groupId) {
       const group = getCrossSellGroupById(step.groupId);
       const categoryIds = getCrossSellGroupCategoryIds(group);
@@ -1001,6 +1032,13 @@ const layoutMode = headerCategories.find((category) => category.id === activeCat
 
   const isItemInCategoryIds = (item, categoryIds = []) => (
     categoryIds.map(String).includes(getCrossSellCategoryId(item))
+  );
+
+  // 「商品を指定」ステップは商品 ID、それ以外はカテゴリーで対象かを決める
+  const isItemInOfferGroup = (item, offerGroup) => (
+    Array.isArray(offerGroup?.itemIds)
+      ? offerGroup.itemIds.map(String).includes(String(item?.id || ''))
+      : isItemInCategoryIds(item, offerGroup?.categoryIds || [])
   );
 
   const getFlowTriggerCategoryIds = (flow) => {
@@ -1054,7 +1092,11 @@ const layoutMode = headerCategories.find((category) => category.id === activeCat
 
     return accountingItems
       .filter((cartItem) => cartItem?.appliedPriceMode === 'crossSell')
-      .filter((cartItem) => categoryIds.includes(getCrossSellCategoryId(cartItem)))
+      .filter((cartItem) => (
+        Array.isArray(offerGroup?.itemIds)
+          ? isItemInOfferGroup(cartItem, offerGroup)
+          : categoryIds.includes(getCrossSellCategoryId(cartItem))
+      ))
       .filter((cartItem) => {
         if (expectedSourceKey && cartItem?.crossSellSourceKey) {
           return String(cartItem.crossSellSourceKey) === expectedSourceKey;
@@ -1084,13 +1126,17 @@ const layoutMode = headerCategories.find((category) => category.id === activeCat
       steps.forEach((step) => {
         const offerGroups = getStepOfferGroups(step);
 
-        const stepIncluded = isIncludedStep(step);
+        const itemsStepPrice = isItemsStep(step) ? resolveItemsStepPrice(step, item?.id) : null;
+        const stepIncluded = itemsStepPrice ? itemsStepPrice.included : isIncludedStep(step);
+
+        // 商品を指定したステップは、載っている商品だけが対象
+        if (isItemsStep(step) && !itemsStepPrice) return;
 
         // 「代金をいただかない」ステップ以外は、商品にセット価格が無ければ対象外
-        if (!stepIncluded && !hasItemCrossSellPrice(item)) return;
+        if (!itemsStepPrice && !stepIncluded && !hasItemCrossSellPrice(item)) return;
 
         offerGroups.forEach((offerGroup) => {
-          if (!isItemInCategoryIds(item, offerGroup.categoryIds)) return;
+          if (!isItemInOfferGroup(item, offerGroup)) return;
 
           const usedQuantity = getUsedCrossSellQuantityForOfferGroup(offerGroup, cartItems, flow);
           const remainingQuantity = Math.max(triggerQuantity - usedQuantity, 0);
@@ -1106,6 +1152,7 @@ const layoutMode = headerCategories.find((category) => category.id === activeCat
           if (isBetter) {
             bestOffer = {
               included: stepIncluded,
+              itemsStepPrice,
               flow,
               step,
               offerGroup,
@@ -1176,13 +1223,14 @@ const layoutMode = headerCategories.find((category) => category.id === activeCat
 
     if (shouldUseCrossSellPriceForItem(item) && crossSellOffer) {
       const included = crossSellOffer.included === true;
+      const itemsStepPrice = crossSellOffer.itemsStepPrice;
 
       return {
         ...item,
-        price: included ? 0 : Number(item.crossSellPrice),
+        price: included ? 0 : (itemsStepPrice ? itemsStepPrice.price : Number(item.crossSellPrice)),
         priceLabelText: included
           ? getIncludedLabel(crossSellOffer.step)
-          : (item.crossSellPriceLabelText || 'セット価格'),
+          : (itemsStepPrice ? itemsStepPrice.label : (item.crossSellPriceLabelText || 'セット価格')),
         includedInPrice: included,
         originalPrice: Number(item.price || 0),
         originalPriceLabelText: item.priceLabelText || '',
@@ -1264,7 +1312,7 @@ const handleConfirmedCartAdd = (item, quantity = 1, selectedOptions = [], extraP
 
   const cartBeforeAdd = safeCart;
   const stepIndexBeforeAdd = activeCrossSellStepIndex;
-  const wasAllowedInCurrentStep = isCrossSellActive && isCategoryAllowed(resolvedItem?.category || resolvedItem?.categoryId);
+  const wasAllowedInCurrentStep = isCrossSellActive && isItemAllowedInStep(resolvedItem);
 
   confirmAddToCart(resolvedItem, quantity, selectedOptions, resolvedPayload);
 
@@ -2751,7 +2799,14 @@ if (shouldWaitForSessionBeforeWelcome) {
   ) : null;
 
 
-  const sortedMenuItems = [...safeMenuItems].sort((left, right) => {
+  // 「商品を指定」ステップ中はその商品だけ。それ以外は、そのステップ専用の非表示商品を出さない。
+  const stepFilteredMenuItems = safeMenuItems.filter((item) => (
+    Array.isArray(allowedCrossSellItemIds)
+      ? allowedCrossSellItemIds.includes(String(item?.id || ''))
+      : !item?.crossSellStepOnly
+  ));
+
+  const sortedMenuItems = [...stepFilteredMenuItems].sort((left, right) => {
     const leftOrder = Number(left.sortOrder ?? 999999);
     const rightOrder = Number(right.sortOrder ?? 999999);
 
