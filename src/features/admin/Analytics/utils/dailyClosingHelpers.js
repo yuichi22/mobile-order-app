@@ -806,6 +806,14 @@ const addGrossProfitSummary = (summary, transaction) => {
       summary.costMissingItemCount += quantity;
       summary.costMissingSalesTaxIncluded += salesTaxIncludedAmount;
       summary.costMissingSalesTaxExcluded += salesTaxExcludedAmount;
+      // 原価が無い明細を売り場ごとに数える(売り場の原価率が入っていないところを日計で知らせるため)。
+      const areaName = String(item.salesAreaName || '').trim() || '売り場なし';
+      if (!summary.costMissingByArea) summary.costMissingByArea = {};
+      if (!summary.costMissingByArea[areaName]) {
+        summary.costMissingByArea[areaName] = { name: areaName, quantity: 0, salesTaxExcluded: 0 };
+      }
+      summary.costMissingByArea[areaName].quantity += quantity;
+      summary.costMissingByArea[areaName].salesTaxExcluded += salesTaxExcludedAmount;
       return;
     }
 
@@ -970,6 +978,7 @@ export const buildDailyClosingSummary = (transactions = [], periods = []) => {
     costConfiguredSalesTaxExcluded: 0,
     costMissingSalesTaxIncluded: 0,
     costMissingSalesTaxExcluded: 0,
+    costMissingByArea: {},
 
     // 原価率で「推計」した(正確な個別原価が無い)売上。粗利には含めるが但し書きで明示する。
     estimatedCostItemCount: 0,
@@ -1110,6 +1119,9 @@ export const buildDailyClosingSummary = (transactions = [], periods = []) => {
     totalTaxAmount,
     grossProfitRate,
     costMissingSalesRate,
+    // 原価未設定の売上が多い売り場順(日計の注意書きに出す)。
+    costMissingAreaList: Object.values(summary.costMissingByArea || {})
+      .sort((a, b) => b.salesTaxExcluded - a.salesTaxExcluded),
 
     paymentMethodList: paymentOrder.map((method) => (
       summary.paymentMethods[method] || {

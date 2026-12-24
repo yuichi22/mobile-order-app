@@ -1222,10 +1222,29 @@ const handleCloseDay = async (closingCheck = {}) => {
                   <div className="rounded-xl bg-white px-4 py-3">
                     <div className="text-[11px] font-black text-amber-500">入力推奨</div>
                     <div className="mt-1 text-sm font-black leading-relaxed text-amber-800">
-                      正確な粗利を見るために、商品の原価入力をしてください。
+                      正確な粗利を見るために、商品の原価か掛け率を入れてください。
                     </div>
                   </div>
                 </div>
+
+                {Array.isArray(summary?.costMissingAreaList) && summary.costMissingAreaList.length > 0 && (
+                  <div className="mt-3 rounded-xl bg-white px-4 py-3">
+                    <div className="text-[11px] font-black text-amber-500">原価が無かった売り場</div>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {summary.costMissingAreaList.map((area) => (
+                        <span
+                          key={area.name}
+                          className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-black text-amber-800"
+                        >
+                          {area.name}（{Number(area.quantity || 0)}点・{formatCurrency(area.salesTaxExcluded)}）
+                        </span>
+                      ))}
+                    </div>
+                    <p className="mt-2 text-[11px] font-bold leading-relaxed text-gray-500">
+                      設定 → 商品管理 → 売場 で売場の原価率（掛け率）を入れると、商品・ブランド・仕入先に掛け率が無い商品もこれからの会計で原価が出ます（過去の会計は変わりません）。
+                    </p>
+                  </div>
+                )}
               </div>
             )}
 
