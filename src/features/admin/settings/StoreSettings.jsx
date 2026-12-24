@@ -1991,7 +1991,7 @@ const CsvImportWorkflowPanel = ({
 );
 
 
-const PosDummyTabbedPage = ({ item, productMaster, storeId, defaultTaxRate = 10, onSaved, rememberedTabsRef }) => {
+const PosDummyTabbedPage = ({ item, productMaster, storeId, defaultTaxRate = 10, onSaved, rememberedTabsRef, onOpenSalesAreas = null }) => {
   const page = POS_DUMMY_PAGES[item?.id] || {
     title: item?.label || '準備中',
     eyebrow: 'Coming Soon',
@@ -2064,7 +2064,7 @@ const PosDummyTabbedPage = ({ item, productMaster, storeId, defaultTaxRate = 10,
       if (activeDummyTab === 'longTermStock') {
         return <LongTermStockPanel storeId={storeId} />;
       }
-      return <StockValuePanel storeId={storeId} />;
+      return <StockValuePanel storeId={storeId} onOpenSalesAreas={onOpenSalesAreas} />;
     }
 
     if (item?.id === 'purchaseManagement') {
@@ -2152,7 +2152,7 @@ const PosDummyTabbedPage = ({ item, productMaster, storeId, defaultTaxRate = 10,
             { id: 'name', label: '売場名' },
             { id: 'color', label: 'カラー' },
             // 手打ち品・原価未登録品の粗利計算に使う原価率(%)。原価=売価×原価率。
-            { id: 'costRate', label: '原価率 %', type: 'number', helpText: '手打ち品や原価未登録品の粗利計算に使う原価率です。例: 60 → 原価=売価×60%（粗利=売価×40%）。空欄は原価率未設定として粗利に含めません。' },
+            { id: 'costRate', label: '原価率 %', type: 'number', helpText: '手打ち品や、商品・ブランド・仕入先に掛け率が無い商品の原価に使う原価率です。例: 60 → 原価=売価×60%（粗利=売価×40%）。空欄だと、その商品は在高の原価が0円、日計の粗利から外れます。' },
             // 棚卸しコードは売場(=商品に紐づく)に持たせ、売り場別在庫高の集計キーにする。
             { id: 'stocktakingTypeCode', label: '棚卸しコード', helpText: '売り場別在庫高の集計に使う棚卸し用コードです。' },
             { id: 'allowedCategoryGroupNames', label: '紐付けカテゴリーグループ', type: 'categoryGroupMultiSelect' },
@@ -3084,6 +3084,12 @@ export const StoreSettings = ({
   // 「キーワードあり→商品マスターへ強制移動」を再実行し、押したメニューから
   // 商品マスターへ引き戻してしまう。メニュー選択を最優先にするため、
   // 別メニューを選んだら検索キーワードをクリアして強制移動を解除する。
+  // 在高確認の「売場の原価率を入れる」から、商品管理 → 売場 タブを開く。
+  const openSalesAreaSettings = () => {
+    posDummyTabsRef.current.productManagement = 'salesAreas';
+    handleSelectSettingsSubTab('productManagement');
+  };
+
   const handleSelectSettingsSubTab = async (nextSubTab) => {
     // 保存していない変更があれば、別の設定へ移る前に確認する【10-10】
     if (nextSubTab !== deferredSubTab && !(await confirmLeaveIfUnsaved())) return;
@@ -3404,6 +3410,7 @@ export const StoreSettings = ({
                 defaultTaxRate={taxPriceSettingsForProducts.defaultTaxRate}
                 onSaved={showSaveComplete}
                 rememberedTabsRef={posDummyTabsRef}
+                onOpenSalesAreas={canAccessSettingsSection(normalizedRole, 'productManagement') ? openSalesAreaSettings : null}
               />
             )}
 

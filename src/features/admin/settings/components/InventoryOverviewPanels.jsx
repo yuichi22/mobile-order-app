@@ -6,7 +6,7 @@ import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react';
 import LoadingSpinner from '../../../../shared/components/feedback/LoadingSpinner';
 import SearchField from '../../../../shared/components/SearchField';
 import { loadInventoryOverviewData } from '../../../inventory/services/inventoryOverviewDataService';
-import { summarizeCurrentStock, summarizeLongTermStock } from '../../../inventory/services/inventoryOverview';
+import { NO_AREA_ID, summarizeCurrentStock, summarizeLongTermStock } from '../../../inventory/services/inventoryOverview';
 
 const yen = (value) => `¥${Math.round(Number(value) || 0).toLocaleString()}`;
 const num = (value) => Math.round(Number(value) || 0).toLocaleString();
@@ -267,7 +267,7 @@ const useFilteredProducts = (data, text) => useMemo(() => {
   }));
 }, [data, text]);
 
-export const StockValuePanel = ({ storeId }) => {
+export const StockValuePanel = ({ storeId, onOpenSalesAreas = null }) => {
   const { data, loading, error, reload } = useInventoryOverviewData(storeId);
   const [sortKey, setSortKey] = useState('retail');
   const [text, setText] = useState('');
@@ -276,6 +276,16 @@ export const StockValuePanel = ({ storeId }) => {
     () => (products ? summarizeCurrentStock(products, data.maps, { sortKey }) : null),
     [products, data, sortKey]
   );
+  // 原価不明の商品がある売り場のうち、売り場の原価率(掛け率)が空のところ。
+  // 売り場の原価率は原価の最後の受け皿なので、ここが入れば原価不明はほぼ無くなる。
+  const areasWithoutRate = useMemo(() => {
+    if (!summary || !data?.maps) return [];
+    return summary.areas.filter((area) => (
+      area.areaId !== NO_AREA_ID
+      && Number(area.noCostItems || 0) > 0
+      && !data.maps.areaRateMap.get(String(area.areaId))
+    ));
+  }, [summary, data]);
 
   return (
     <div className="rounded-3xl border border-gray-200 bg-white p-6">
@@ -298,9 +308,30 @@ export const StockValuePanel = ({ storeId }) => {
         <div className="mt-4">
           <StockTree key={`${sortKey}:${text}`} summary={summary} showIdle={false} />
           {summary.total.noCostItems > 0 ? (
-            <p className="mt-2 text-[11px] font-bold leading-relaxed text-ui">
-              ※ 原価（掛け率）が未設定の商品が {num(summary.total.noCostItems)} 件あり、その分の原価は0で集計しています。
-            </p>
+            <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3">
+              <p className="text-xs font-black leading-relaxed text-amber-800">
+                原価（掛け率）が未設定の商品が {num(summary.total.noCostItems)} 件あり、その分の原価は0で集計しています。
+              </p>
+              {areasWithoutRate.length > 0 ? (
+                <>
+                  <p className="mt-1 text-xs font-bold leading-relaxed text-amber-700">
+                    原価率が未設定の売り場：{areasWithoutRate.map((area) => `${area.name}（${num(area.noCostItems)}件）`).join('、')}
+                  </p>
+                  <p className="mt-1 text-[11px] font-bold leading-relaxed text-amber-700">
+                    売り場の原価率を入れると、商品・ブランド・仕入先に掛け率が無い商品も原価が出ます。
+                  </p>
+                  {onOpenSalesAreas ? (
+                    <button
+                      type="button"
+                      onClick={onOpenSalesAreas}
+                      className="mt-2 inline-flex min-h-[40px] items-center justify-center rounded-xl border-2 border-amber-300 bg-white px-4 text-xs font-black text-amber-800 hover:border-amber-400"
+                    >
+                      売場の原価率を設定する
+                    </button>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
           ) : null}
           <div className="mt-3 flex flex-wrap justify-end gap-2">
             <CsvButton onClick={() => downloadCsv(productLevelCsv(summary), `stock_items_${storeId}_${todayStamp()}.csv`)}>商品ごとのCSV</CsvButton>

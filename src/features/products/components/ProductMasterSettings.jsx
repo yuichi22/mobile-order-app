@@ -6681,6 +6681,16 @@ export const SimpleMasterPanel = ({
     setFormOpen(false);
   }, [label]);
 
+  // 売場タブ: 原価率(掛け率)が未設定の売場(非表示は除く)。原価の最後の受け皿なので一覧の上で知らせる。
+  const salesAreasWithoutCostRate = useMemo(() => {
+    if (label !== '売場') return [];
+    return (items || []).filter((item) => {
+      if (item?.isActive === false) return false;
+      const rate = Number(item?.costRate);
+      return !(Number.isFinite(rate) && rate > 0);
+    });
+  }, [label, items]);
+
   const filteredItems = useMemo(() => {
     let list = items;
 
@@ -6994,9 +7004,14 @@ export const SimpleMasterPanel = ({
         ? item.allowedCategoryGroupNames.map((name) => String(name || '').trim()).filter(Boolean)
         : [];
       const displayName = String(item.displayName || '').trim();
+      const areaCostRate = Number(item.costRate);
+      const hasAreaCostRate = Number.isFinite(areaCostRate) && areaCostRate > 0;
 
       return (
         <div className="mt-2 space-y-2">
+          <div className={classNames('text-xs font-bold', hasAreaCostRate ? 'text-gray-500' : 'text-amber-700')}>
+            {hasAreaCostRate ? `原価率：${item.costRate}%` : '原価率（掛け率）未設定'}
+          </div>
           {displayName && displayName !== item.name && (
             <div className="text-xs font-bold text-gray-500">
               表示名：{displayName}
@@ -8517,6 +8532,23 @@ export const SimpleMasterPanel = ({
               ))}
             </ul>
           </details>
+        )}
+
+        {label === '売場' && salesAreasWithoutCostRate.length > 0 && (
+          <div className="border-b border-gray-100 px-8 py-4">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+              <div className="flex items-center gap-2 text-sm font-black text-amber-800">
+                <AlertTriangle size={16} strokeWidth={1.5} className="shrink-0" />
+                原価率（掛け率）が未設定の売場が {salesAreasWithoutCostRate.length} か所あります
+              </div>
+              <p className="mt-1 text-xs font-bold leading-relaxed text-amber-700">
+                商品・ブランド・仕入先に掛け率が無い商品は、売場の原価率で原価を出します。未設定だと在高の原価は0円、日計・分析の粗利からは外れます。
+              </p>
+              <p className="mt-1 text-xs font-bold leading-relaxed text-amber-700">
+                {salesAreasWithoutCostRate.map((area) => area.name).join('、')}
+              </p>
+            </div>
+          </div>
         )}
 
         <div className="divide-y divide-gray-100">
