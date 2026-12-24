@@ -2095,6 +2095,8 @@ const PosDummyTabbedPage = ({ item, productMaster, storeId, defaultTaxRate = 10,
           fields={[
             { id: 'name', label: 'カテゴリー名' },
             { id: 'groupId', label: 'カテゴリーグループ', type: 'categoryGroupSelect' },
+            // 商品・ブランド・仕入先に掛け率が無い商品の原価に使う(カテゴリーグループ・売場の原価率より先)。
+            { id: 'costRate', label: '原価率 %', type: 'number', helpText: '商品・ブランド・仕入先に掛け率が無い商品の原価に使う原価率です（カテゴリーグループ・売場の原価率より優先）。例: 60 → 原価=売価×60%。空欄ならカテゴリーグループ、その次に売場の原価率を使います。' },
             ...GENDER_OPTION_FIELDS,
           ]}
           onSave={productMaster?.saveCategory}
@@ -2185,7 +2187,7 @@ const PosDummyTabbedPage = ({ item, productMaster, storeId, defaultTaxRate = 10,
           fields={[
             { id: 'name', label: 'グループ名' },
             // 商品・ブランド・仕入先に掛け率が無い商品の原価に使う(売場の原価率より先)。原価=売価×原価率。
-            { id: 'costRate', label: '原価率 %', type: 'number', helpText: '商品・ブランド・仕入先に掛け率が無い商品の原価に使う原価率です（売場の原価率より優先）。例: 60 → 原価=売価×60%。空欄なら売場の原価率を使います。' },
+            { id: 'costRate', label: '原価率 %', type: 'number', helpText: '商品・ブランド・仕入先・カテゴリーに掛け率が無い商品の原価に使う原価率です（売場の原価率より優先）。例: 60 → 原価=売価×60%。空欄なら売場の原価率を使います。' },
             ...GENDER_OPTION_FIELDS,
           ]}
           onSave={productMaster?.saveCategoryGroup}

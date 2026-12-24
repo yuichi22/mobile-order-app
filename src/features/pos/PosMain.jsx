@@ -1510,7 +1510,7 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
       const nowIso = new Date().toISOString();
       const businessDate = nowIso.slice(0, 10);
 
-      // 原価(掛け率)連鎖の解決。優先度: 商品個別原価 > 商品掛け率 > ブランド掛け率 > 仕入先掛け率 > カテゴリーグループ原価率 > 売り場原価率。
+      // 原価(掛け率)連鎖の解決。優先度: 商品個別原価 > 商品掛け率 > ブランド掛け率 > 仕入先掛け率 > カテゴリー原価率 > カテゴリーグループ原価率 > 売り場原価率。
       // 既存の掛け率(brand/supplier.defaultCostRate, product.supplierCostRate)は読むだけ(編集中の値は上書きしない)。
       const pickRate = (value) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : null);
       const brandById = new Map();
@@ -1528,6 +1528,11 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
         if (rate === null) return;
         if (area.id) salesAreaRateById.set(String(area.id), rate);
         if (area.name) salesAreaRateByName.set(String(area.name), rate);
+      });
+      const categoryRateById = new Map();
+      (productMasterCategories || []).forEach((category) => {
+        const rate = pickRate(category?.costRate);
+        if (rate !== null && category.id) categoryRateById.set(String(category.id), rate);
       });
       const groupRateById = new Map();
       (productMasterCategoryGroups || []).forEach((group) => {
@@ -1555,6 +1560,8 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
         if (brandRate !== null) return { source: 'brand_rate', rate: brandRate };
         const supplierRate = pickRate(supplier?.defaultCostRate);
         if (supplierRate !== null) return { source: 'supplier_rate', rate: supplierRate };
+        const categoryRate = item.categoryId ? (categoryRateById.get(String(item.categoryId)) ?? null) : null;
+        if (categoryRate !== null) return { source: 'category_rate', rate: categoryRate };
         const groupRate = item.categoryGroupId ? (groupRateById.get(String(item.categoryGroupId)) ?? null) : null;
         if (groupRate !== null) return { source: 'category_group_rate', rate: groupRate };
         const areaRate = resolveSalesAreaRate(item);

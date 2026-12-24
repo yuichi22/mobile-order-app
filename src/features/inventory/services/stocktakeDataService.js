@@ -710,11 +710,12 @@ export const computeStocktakeValuation = async (storeId, stocktakeId, { taxMode 
     snap.docs.forEach((d) => productMap.set(d.id, d.data()));
   }));
 
-  const [brandsSnap, suppliersSnap, areasSnap, groupsSnap] = await Promise.all([
+  const [brandsSnap, suppliersSnap, areasSnap, groupsSnap, categoriesSnap] = await Promise.all([
     getDocs(storeCollectionRef(storeId, 'brands')),
     getDocs(storeCollectionRef(storeId, 'suppliers')),
     getDocs(storeCollectionRef(storeId, 'productSalesAreas')),
-    getDocs(storeCollectionRef(storeId, 'productCategoryGroups'))
+    getDocs(storeCollectionRef(storeId, 'productCategoryGroups')),
+    getDocs(storeCollectionRef(storeId, 'productCategories'))
   ]);
   const result = summarizeStocktakeValuation(items, productMap, {
     taxMode,
@@ -723,7 +724,8 @@ export const computeStocktakeValuation = async (storeId, stocktakeId, { taxMode 
     areaNameMap: new Map(areasSnap.docs.map((d) => [d.id, d.data().name || d.id])),
     // 売り場の掛け率は costRate(売り場設定の「原価率 %」。POS・functions と同じフィールド)。
     areaRateMap: new Map(areasSnap.docs.map((d) => [d.id, positiveRate(d.data().costRate)])),
-    groupRateMap: new Map(groupsSnap.docs.map((d) => [d.id, positiveRate(d.data().costRate)]))
+    groupRateMap: new Map(groupsSnap.docs.map((d) => [d.id, positiveRate(d.data().costRate)])),
+    categoryRateMap: new Map(categoriesSnap.docs.map((d) => [d.id, positiveRate(d.data().costRate)]))
   });
   return { ...result, costLayerSnapshotReady: Boolean(stocktakeSnap.data()?.costLayerSnapshotAt) };
 };

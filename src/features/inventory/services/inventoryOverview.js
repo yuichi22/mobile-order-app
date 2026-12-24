@@ -39,7 +39,8 @@ export const isCountableStock = (product) => (
   && Number(product.inventoryQuantity ?? product.quantity ?? 0) > 0
 );
 
-export const buildLookupMaps = ({ brands = [], suppliers = [], salesAreas = [], categoryGroups = [] }) => ({
+export const buildLookupMaps = ({ brands = [], suppliers = [], salesAreas = [], categoryGroups = [], categories = [] }) => ({
+  categoryRateMap: new Map(categories.map((c) => [String(c.id), positiveRate(c.costRate)])),
   groupRateMap: new Map(categoryGroups.map((g) => [String(g.id), positiveRate(g.costRate)])),
   brandMap: new Map(brands.map((b) => [String(b.id), b])),
   supplierMap: new Map(suppliers.map((s) => [String(s.id), s])),
