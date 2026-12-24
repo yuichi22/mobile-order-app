@@ -1,6 +1,12 @@
 // src/features/customer/hooks/useCrossSellFlow.js
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { getIncludedLabel, isIncludedStep } from '../../../shared/utils/crossSellIncluded';
+import {
+  getIncludedLabel,
+  getStepItemCategoryIds,
+  getStepItemIds,
+  isIncludedStep,
+  isItemsStep
+} from '../../../shared/utils/crossSellIncluded';
 
 const normalizeId = (value) => String(value || '').trim();
 
@@ -43,8 +49,12 @@ const flowHasTriggerForItem = ({ flow, item, groups }) => {
   return false;
 };
 
-const getAllowedCategoryIdsForStep = (step, groups) => {
+const getAllowedCategoryIdsForStep = (step, groups, menuItemsById = {}) => {
   if (!step) return [];
+
+  if (isItemsStep(step)) {
+    return getStepItemCategoryIds(step, menuItemsById);
+  }
 
   if (step.type === 'category') {
     const categoryId = normalizeId(step.categoryId);
@@ -73,6 +83,10 @@ const resolveStepCategory = (step, categories) => {
 
 const resolveStepTitle = ({ step, group, category }) => {
   if (step?.title) return step.title;
+
+  if (isItemsStep(step)) {
+    return 'こちらからお選びください';
+  }
 
   // 代金をいただかないステップは「いかがですか？」ではなく選んでもらう言い方にする
   if (isIncludedStep(step)) {
@@ -116,6 +130,7 @@ const sortCategories = (categories) => (
 export const useCrossSellFlow = ({
   crossSellSettings,
   categories,
+  menuItemsById,
   onMoveCategory,
   onStartFlow,
   onCompleteFlow
@@ -146,23 +161,46 @@ export const useCrossSellFlow = ({
 
   const isEnabled = Boolean(crossSellSettings?.enabled);
 
+  const safeMenuItemsById = useMemo(() => (
+    menuItemsById && typeof menuItemsById === 'object' ? menuItemsById : {}
+  ), [menuItemsById]);
+
   const collectOfferCategoryIdsForFlow = useCallback((flow) => {
     const ids = new Set();
 
     normalizeArray(flow?.steps).forEach((step) => {
-      getAllowedCategoryIdsForStep(step, groups).forEach((categoryId) => {
+      getAllowedCategoryIdsForStep(step, groups, safeMenuItemsById).forEach((categoryId) => {
         const normalizedId = normalizeId(categoryId);
         if (normalizedId) ids.add(normalizedId);
       });
     });
 
     return Array.from(ids);
-  }, [groups]);
+  }, [groups, safeMenuItemsById]);
 
   const collectOfferGroupsForFlow = useCallback((flow) => {
     const groupMap = new Map();
 
     normalizeArray(flow?.steps).forEach((step) => {
+      if (isItemsStep(step)) {
+        const itemIds = getStepItemIds(step);
+        const categoryIds = getStepItemCategoryIds(step, safeMenuItemsById);
+
+        if (itemIds.length > 0) {
+          const key = `items:${normalizeId(step.id)}`;
+          groupMap.set(key, {
+            key,
+            type: 'items',
+            stepId: normalizeId(step.id),
+            name: step.title || '',
+            itemIds,
+            categoryIds
+          });
+        }
+
+        return;
+      }
+
       if (step?.type === 'group' && step.groupId) {
         const group = resolveStepGroup(step, groups);
         const categoryIds = normalizeArray(group?.categoryIds)
@@ -196,7 +234,7 @@ export const useCrossSellFlow = ({
     });
 
     return Array.from(groupMap.values());
-  }, [groups, safeCategories]);
+  }, [groups, safeCategories, safeMenuItemsById]);
 
   const activeStep = useMemo(() => {
     if (!activeFlow || !Array.isArray(activeFlow.steps)) return null;
@@ -204,8 +242,13 @@ export const useCrossSellFlow = ({
   }, [activeFlow, activeStepIndex]);
 
   const allowedCategoryIds = useMemo(() => (
-    getAllowedCategoryIdsForStep(activeStep, groups)
-  ), [activeStep, groups]);
+    getAllowedCategoryIdsForStep(activeStep, groups, safeMenuItemsById)
+  ), [activeStep, groups, safeMenuItemsById]);
+
+  // 商品を指定したステップでは、その商品だけを出す（null = 絞り込みなし）
+  const allowedItemIds = useMemo(() => (
+    isItemsStep(activeStep) ? getStepItemIds(activeStep) : null
+  ), [activeStep]);
 
   const activeGroup = useMemo(() => (
     resolveStepGroup(activeStep, groups)
@@ -283,12 +326,12 @@ export const useCrossSellFlow = ({
       acceptedDuringFlowRef.current = false;
     }
 
-    const nextAllowedCategoryIds = getAllowedCategoryIdsForStep(nextStep, groups);
+    const nextAllowedCategoryIds = getAllowedCategoryIdsForStep(nextStep, groups, safeMenuItemsById);
 
     setActiveFlow(flow);
     setActiveStepIndex(stepIndex);
     moveToFirstAllowedCategory(nextAllowedCategoryIds);
-  }, [finishFlow, groups, moveToFirstAllowedCategory]);
+  }, [finishFlow, groups, moveToFirstAllowedCategory, safeMenuItemsById]);
 
   const goToNextStep = useCallback(() => {
     if (!activeFlow) return;
@@ -346,8 +389,11 @@ export const useCrossSellFlow = ({
     }
 
     const categoryId = getItemCategoryId(item);
+    const isAllowedInStep = allowedItemIds
+      ? allowedItemIds.includes(normalizeId(item?.id))
+      : allowedCategoryIds.includes(categoryId);
 
-    if (allowedCategoryIds.includes(categoryId)) {
+    if (isAllowedInStep) {
       acceptedDuringFlowRef.current = true;
       goToNextStep();
       return true;
@@ -366,6 +412,7 @@ export const useCrossSellFlow = ({
     activeCrossSellOfferCategoryIds,
     activeStep,
     allowedCategoryIds,
+    allowedItemIds,
     goToNextStep,
     isEnabled,
     moveToFirstAllowedCategory,
@@ -377,6 +424,13 @@ export const useCrossSellFlow = ({
     return allowedCategoryIds.includes(normalizeId(categoryId));
   }, [activeStep, allowedCategoryIds]);
 
+  // 今のステップでこの商品を選べるか（カテゴリー・グループのステップはカテゴリーで判定）
+  const isItemAllowedInStep = useCallback((item) => {
+    if (!activeStep) return true;
+    if (allowedItemIds) return allowedItemIds.includes(normalizeId(item?.id));
+    return allowedCategoryIds.includes(getItemCategoryId(item));
+  }, [activeStep, allowedCategoryIds, allowedItemIds]);
+
   return {
     isCrossSellActive: Boolean(activeStep),
     activeCrossSellStep: activeStep,
@@ -386,6 +440,8 @@ export const useCrossSellFlow = ({
     activeCrossSellOfferCategoryIds,
     activeCrossSellOfferGroups,
     isCategoryAllowed,
+    isItemAllowedInStep,
+    allowedCrossSellItemIds: allowedItemIds,
     handleCartItemAdded,
     skipCurrentCrossSellStep: skipCurrentStep,
     goToPreviousCrossSellStep: goToPreviousStep,

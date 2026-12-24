@@ -16,7 +16,14 @@ import {
 } from 'lucide-react';
 
 import { auth, db } from '../../../shared/api/firebase/client';
-import { getIncludedLabel, isIncludedStep } from '../../../shared/utils/crossSellIncluded';
+import {
+  findStepItemEntry,
+  getIncludedLabel,
+  getStepItemCategoryIds,
+  getStepItemIds,
+  isIncludedStep,
+  isItemsStep
+} from '../../../shared/utils/crossSellIncluded';
 import LoadingSpinner from '../../../shared/components/feedback/LoadingSpinner';
 import FloorMapCanvas from '../../../shared/components/floor-map/FloorMapCanvas';
 import { useAuth } from '../../../app/providers/useAuth';
@@ -205,15 +212,18 @@ const hasCrossSellPrice = (item) => (
 );
 
 // セット価格の単価と表示名。「代金をいただかない」ステップのオファーは 0円＋ステップの文言。
-const getOfferSetPrice = (item, offer) => (
-  offer?.included ? 0 : Number(item?.crossSellPrice || 0)
-);
+// 「商品を指定」ステップは、ステップに保存した品ごとの価格を使う。
+const getOfferSetPrice = (item, offer) => {
+  if (offer?.included) return 0;
+  if (offer?.itemEntry) return Number(offer.itemEntry.price || 0);
+  return Number(item?.crossSellPrice || 0);
+};
 
-const getOfferSetPriceLabel = (item, offer) => (
-  offer?.included
-    ? (offer.includedLabel || 'セットに含まれます')
-    : (item?.crossSellPriceLabelText || 'セット価格')
-);
+const getOfferSetPriceLabel = (item, offer) => {
+  if (offer?.included) return offer.includedLabel || 'セットに含まれます';
+  if (offer?.itemEntry) return 'セット価格';
+  return item?.crossSellPriceLabelText || 'セット価格';
+};
 
 const getCartLineKey = (item) => String(item.cartId || item.id || '');
 
@@ -477,6 +487,22 @@ const getFlowOfferGroups = (flow = {}, crossSellSettings = {}) => {
       ? { includedInPrice: true, includedLabel: getIncludedLabel(step) }
       : {};
 
+    if (isItemsStep(step)) {
+      const itemIds = getStepItemIds(step);
+      if (itemIds.length === 0) return;
+
+      const key = `items:${String(step.id || '')}`;
+      pushGroup({
+        id: key,
+        key,
+        itemIds,
+        itemsStep: step,
+        categoryIds: getStepItemCategoryIds(step),
+        name: step.title || ''
+      }, key);
+      return;
+    }
+
     if (step.groupId) {
       const groupId = String(step.groupId);
       const matched = allGroups.find((group) => String(group.id || group.groupId || group.key || '') === groupId);
@@ -573,11 +599,18 @@ const resolveSetPriceOfferForItem = (item, cartItems = [], crossSellSettings = {
     for (const offerGroup of offerGroups) {
       const offerCategoryIds = getOfferGroupCategoryIds(offerGroup);
 
-      if (offerCategoryIds.length > 0 && !offerCategoryIds.includes(itemCategoryId)) continue;
+      const itemEntry = offerGroup.itemsStep ? findStepItemEntry(offerGroup.itemsStep, item?.id) : null;
+
+      if (offerGroup.itemsStep) {
+        // 商品を指定したステップは、載っている商品だけが対象
+        if (!itemEntry) continue;
+      } else if (offerCategoryIds.length > 0 && !offerCategoryIds.includes(itemCategoryId)) {
+        continue;
+      }
 
       // 「代金をいただかない」ステップ以外は、商品にセット価格が無ければ対象外
-      const included = offerGroup.includedInPrice === true;
-      if (!included && !itemHasSetPrice) continue;
+      const included = itemEntry ? itemEntry.included : offerGroup.includedInPrice === true;
+      if (!itemEntry && !included && !itemHasSetPrice) continue;
 
       const offerGroupKey = getOfferGroupKey(offerGroup) || `${String(flow.id || flow.key || 'flow')}:offer`;
       const usedQuantity = cartItems
@@ -606,7 +639,10 @@ const resolveSetPriceOfferForItem = (item, cartItems = [], crossSellSettings = {
         offerCategoryIds: offerCategoryIds.length > 0 ? offerCategoryIds : [itemCategoryId],
         remainingQuantity,
         included,
-        includedLabel: included ? String(offerGroup.includedLabel || '') : ''
+        itemEntry,
+        includedLabel: included
+          ? (offerGroup.itemsStep ? getIncludedLabel(offerGroup.itemsStep) : String(offerGroup.includedLabel || ''))
+          : ''
       };
     }
 
@@ -853,6 +889,19 @@ const buildCategoryById = (categories = []) => {
   return map;
 };
 
+const findItemsStepByGroupKey = (crossSellSettings = {}, groupKey = '') => {
+  if (!String(groupKey).startsWith('items:')) return null;
+  const stepId = String(groupKey).slice('items:'.length);
+
+  for (const flow of getCrossSellFlowsFromSettings(crossSellSettings)) {
+    const step = (Array.isArray(flow?.steps) ? flow.steps : [])
+      .find((candidate) => isItemsStep(candidate) && String(candidate.id || '') === stepId);
+    if (step) return step;
+  }
+
+  return null;
+};
+
 const findSetPriceReplacementItems = ({
   targetItem,
   menuItems = [],
@@ -864,6 +913,17 @@ const findSetPriceReplacementItems = ({
   const sourceGroupKey = String(targetItem.crossSellSourceGroupKey || '');
   const sourceCategoryIds = normalizeStringArray(targetItem.crossSellSourceCategoryIds);
   const targetItemId = String(targetItem.id || '');
+
+  // 「商品を指定」ステップの品は、同じステップに載っている品とだけ差し替える
+  const itemsStep = findItemsStepByGroupKey(crossSellSettings, sourceGroupKey);
+  if (itemsStep) {
+    const stepItemIds = getStepItemIds(itemsStep);
+    return Array.isArray(menuItems)
+      ? menuItems.filter((menuItem) => (
+          String(menuItem.id || '') !== targetItemId && stepItemIds.includes(String(menuItem.id || ''))
+        ))
+      : [];
+  }
 
   return Array.isArray(menuItems)
     ? menuItems
@@ -1113,13 +1173,33 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
   });
   const effectiveCurrentPeriod = tableMenuOverride?.period || currentPeriod;
 
+  // クロスセルの「商品を指定」ステップに載っている商品。顧客画面で非表示の商品でも、
+  // セットの中だけは選べるようにする（crossSellStepOnly を付け、セット価格の残数がある時だけ出す）。
+  const crossSellStepItemIds = useMemo(() => {
+    const ids = new Set();
+    getCrossSellFlowsFromSettings(crossSellSettings || {})
+      .filter((flow) => flow?.enabled !== false)
+      .forEach((flow) => {
+        (Array.isArray(flow?.steps) ? flow.steps : []).forEach((step) => {
+          getStepItemIds(step).forEach((id) => ids.add(id));
+        });
+      });
+    return ids;
+  }, [crossSellSettings]);
+
   const menuItems = useMemo(() => {
     const todayKey = getTodayKey();
+    const isHiddenStepOnlyItem = (item) => (
+      (item?.customerVisibility || 'visible') === 'hidden' && crossSellStepItemIds.has(String(item?.id || ''))
+    );
 
     return (Array.isArray(rawMenuItems) ? rawMenuItems : [])
-      .filter((item) => isStaffOrderMenuItemCustomerVisible(item, todayKey))
+      .flatMap((item) => {
+        if (isStaffOrderMenuItemCustomerVisible(item, todayKey)) return [item];
+        return isHiddenStepOnlyItem(item) ? [{ ...item, crossSellStepOnly: true }] : [];
+      })
       .filter((item) => isStaffOrderMenuItemTimeAllowed(item, effectiveCurrentPeriod));
-  }, [rawMenuItems, effectiveCurrentPeriod]);
+  }, [rawMenuItems, effectiveCurrentPeriod, crossSellStepItemIds]);
 
   const todayKey = useMemo(() => getTodayKey(), []);
 
@@ -1160,7 +1240,7 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
       ? menuItems
           .map((item) => decorateMenuItemAvailability(item, todayKey))
           .filter((item) => item && item.isSoldOut !== true && item.isHidden !== true && item.visible !== false)
-          .filter((item) => isMenuItemCustomerVisible(item, todayKey))
+          .filter((item) => item.crossSellStepOnly === true || isMenuItemCustomerVisible(item, todayKey))
           .filter((item) => {
             const itemPeriods = Array.isArray(item.periods) ? item.periods.map(String) : [];
 
@@ -1289,6 +1369,12 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
 
         return visibility !== 'hidden';
       })
+      // セット専用の非表示商品は、セット価格で選べる時（または差し替え中）だけ出す
+      .filter((item) => (
+        !item.crossSellStepOnly
+        || isReplaceMode
+        || Boolean(resolveSetPriceOfferForItem(item, setPriceReferenceItems, crossSellSettings || {}))
+      ))
       .filter((item) => selectedCategoryId === 'all' || getCategoryId(item) === selectedCategoryId)
       .sort((left, right) => {
         const leftOrder = Number(left.sortOrder ?? left.order ?? 999999);
@@ -1300,10 +1386,12 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
       });
   }, [
     categoryById,
+    crossSellSettings,
     customerVisibleMenuItems,
     isReplaceMode,
     replacementCandidates,
-    selectedCategoryId
+    selectedCategoryId,
+    setPriceReferenceItems
   ]);
 
   const cartTotal = useMemo(() => (
@@ -1378,8 +1466,10 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
       const currentCart = Array.isArray(current) ? current : [];
       const targetKey = getCartLineKey(replaceSetPriceTarget);
       const normalPrice = getMenuPrice(replacementItem);
-      const keepsIncluded = replaceSetPriceTarget.includedInPrice === true;
-      const setPrice = keepsIncluded ? 0 : Number(replacementItem.crossSellPrice);
+      const itemsStep = findItemsStepByGroupKey(crossSellSettings || {}, replaceSetPriceTarget.crossSellSourceGroupKey);
+      const itemEntry = itemsStep ? findStepItemEntry(itemsStep, replacementItem.id) : null;
+      const keepsIncluded = itemEntry ? itemEntry.included : replaceSetPriceTarget.includedInPrice === true;
+      const setPrice = keepsIncluded ? 0 : (itemEntry ? itemEntry.price : Number(replacementItem.crossSellPrice));
 
       return currentCart.map((cartItem) => {
         if (getCartLineKey(cartItem) !== targetKey) return cartItem;
@@ -1397,8 +1487,8 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
           allowsTakeout: replacementItem.allowsTakeout !== false,
           allergens: replacementItem.allergens || [],
           priceLabelText: keepsIncluded
-            ? (cartItem.priceLabelText || 'セットに含まれます')
-            : (replacementItem.crossSellPriceLabelText || 'セット価格'),
+            ? (itemsStep ? getIncludedLabel(itemsStep) : (cartItem.priceLabelText || 'セットに含まれます'))
+            : (itemEntry ? 'セット価格' : (replacementItem.crossSellPriceLabelText || 'セット価格')),
           includedInPrice: keepsIncluded,
           originalPriceLabelText: replacementItem.priceLabelText || ''
         };
@@ -2180,9 +2270,18 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
                           {isReplaceMode ? (
                             <div className="mt-2 space-y-1">
                               <p className="inline-flex rounded-full bg-ui-50 px-3 py-1.5 text-sm font-black text-ui">
-                                {replaceSetPriceTarget?.includedInPrice
-                                  ? `${replaceSetPriceTarget.priceLabelText || 'セットに含まれます'} ${formatMoney(0)}`
-                                  : `セット価格 ${formatMoney(Number(item.crossSellPrice))}`}
+                                {(() => {
+                                  const itemsStep = findItemsStepByGroupKey(crossSellSettings || {}, replaceSetPriceTarget?.crossSellSourceGroupKey);
+                                  const itemEntry = itemsStep ? findStepItemEntry(itemsStep, item.id) : null;
+                                  if (itemEntry) {
+                                    return itemEntry.included
+                                      ? `${getIncludedLabel(itemsStep)} ${formatMoney(0)}`
+                                      : `セット価格 ${formatMoney(itemEntry.price)}`;
+                                  }
+                                  return replaceSetPriceTarget?.includedInPrice
+                                    ? `${replaceSetPriceTarget.priceLabelText || 'セットに含まれます'} ${formatMoney(0)}`
+                                    : `セット価格 ${formatMoney(Number(item.crossSellPrice))}`;
+                                })()}
                               </p>
                               {item.kitchenName && (
                                 <p className="text-[11px] font-bold text-gray-500">

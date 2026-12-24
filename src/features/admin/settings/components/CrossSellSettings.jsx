@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChangesBar } from './SaveControls';
 import SettingsCard from './SettingsCard';
 import {
+  collection,
   doc,
   getDoc,
+  getDocs,
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
@@ -48,8 +50,22 @@ const VISIBILITY_OPTIONS = [
 
 const STEP_TYPE_OPTIONS = [
   { value: 'category', label: 'カテゴリー' },
-  { value: 'group', label: 'グループ' }
+  { value: 'group', label: 'グループ' },
+  { value: 'items', label: '商品を指定' }
 ];
+
+const normalizeStepType = (type) => (
+  type === 'group' || type === 'items' ? type : 'category'
+);
+
+// 「商品を指定」ステップの1品。included=代金をいただかない、price=セット価格（円）。
+const normalizeStepItemEntry = (entry) => ({
+  id: String(entry?.id || ''),
+  name: String(entry?.name || ''),
+  categoryId: String(entry?.categoryId || ''),
+  included: entry?.included === true,
+  price: Number.isFinite(Number(entry?.price)) ? Math.max(Math.round(Number(entry.price)), 0) : 0
+});
 
 const getCategoryName = (categories, categoryId) => (
   categories.find((category) => String(category.id) === String(categoryId))?.name || categoryId || '未設定'
@@ -72,6 +88,7 @@ const createBlankStep = () => ({
   type: 'category',
   categoryId: '',
   groupId: '',
+  items: [],
   title: '',
   description: '',
   skipLabel: 'おすすめを閉じる',
@@ -106,9 +123,10 @@ const normalizeFlowForForm = (flow) => {
     steps: normalizeArray(flow?.steps).length > 0
       ? normalizeArray(flow.steps).map((step) => ({
           id: step?.id || createId('step'),
-          type: step?.type === 'group' ? 'group' : 'category',
+          type: normalizeStepType(step?.type),
           categoryId: step?.categoryId || '',
           groupId: step?.groupId || '',
+          items: normalizeArray(step?.items).map(normalizeStepItemEntry).filter((entry) => entry.id),
           title: step?.title || '',
           description: step?.description || '',
           skipLabel: step?.skipLabel || 'おすすめを閉じる',
@@ -125,24 +143,28 @@ const prepareFlowForSave = (flow) => {
   const cleanSteps = normalizeArray(flow.steps)
     .map((step) => ({
       id: step.id || createId('step'),
-      type: step.type === 'group' ? 'group' : 'category',
+      type: normalizeStepType(step.type),
       ...(step.type === 'group'
         ? { groupId: step.groupId || '' }
-        : { categoryId: step.categoryId || '' }),
+        : step.type === 'items'
+          ? { items: normalizeArray(step.items).map(normalizeStepItemEntry).filter((entry) => entry.id) }
+          : { categoryId: step.categoryId || '' }),
       ...(step.title ? { title: step.title } : {}),
       ...(step.description ? { description: step.description } : {}),
       skipLabel: step.skipLabel || 'おすすめを閉じる',
       skipMode: step.skipMode === 'backOnly' ? 'backOnly' : 'skip',
       ...(step.backLabel ? { backLabel: step.backLabel } : {}),
-      includedInPrice: step.includedInPrice === true,
-      ...(step.includedInPrice === true
+      includedInPrice: step.type !== 'items' && step.includedInPrice === true,
+      ...(step.includedInPrice === true || (step.type === 'items' && normalizeArray(step.items).some((entry) => entry?.included))
         ? { includedLabel: String(step.includedLabel || '').trim() || DEFAULT_INCLUDED_LABEL }
         : {})
     }))
     .filter((step) => (
       step.type === 'group'
         ? Boolean(step.groupId)
-        : Boolean(step.categoryId)
+        : step.type === 'items'
+          ? step.items.length > 0
+          : Boolean(step.categoryId)
     ));
 
   return {
@@ -350,10 +372,247 @@ const GroupEditor = ({
   );
 };
 
+// 種類「商品を指定」のステップで、商品を1品ずつ選び、品ごとに
+// 「代金をいただかない（0円）」か「価格（セット価格）」を決める。
+// 商品のカテゴリーは問わないので、0円の複製商品を専用カテゴリーに作らなくてよい。
+// 顧客画面で非表示の商品も選べる（このステップの中だけお客様に出る）。
+const StepItemsEditor = ({
+  step,
+  menuItems,
+  categories,
+  onChange,
+  onChangeLabel
+}) => {
+  const [pickerCategoryId, setPickerCategoryId] = useState('');
+  const [keyword, setKeyword] = useState('');
+
+  const entries = normalizeArray(step.items);
+  const selectedIds = new Set(entries.map((entry) => String(entry.id)));
+  const menuById = useMemo(() => (
+    Object.fromEntries(normalizeArray(menuItems).map((item) => [String(item.id), item]))
+  ), [menuItems]);
+
+  const candidates = useMemo(() => {
+    const normalizedKeyword = keyword.trim().toLowerCase();
+    return normalizeArray(menuItems)
+      .filter((item) => !pickerCategoryId || String(item.category || item.categoryId || '') === pickerCategoryId)
+      .filter((item) => !normalizedKeyword || String(item.name || '').toLowerCase().includes(normalizedKeyword))
+      .slice(0, 60);
+  }, [keyword, menuItems, pickerCategoryId]);
+
+  const hasIncluded = entries.some((entry) => entry.included);
+
+  const updateEntry = (entryId, patch) => {
+    onChange(entries.map((entry) => (
+      String(entry.id) === String(entryId) ? { ...entry, ...patch } : entry
+    )));
+  };
+
+  const moveEntry = (index, delta) => {
+    const nextIndex = index + delta;
+    if (nextIndex < 0 || nextIndex >= entries.length) return;
+    const next = [...entries];
+    const [moved] = next.splice(index, 1);
+    next.splice(nextIndex, 0, moved);
+    onChange(next);
+  };
+
+  const addItem = (item) => {
+    if (selectedIds.has(String(item.id))) return;
+    const defaultPrice = Number.isFinite(Number(item.crossSellPrice)) && item.crossSellPrice !== null && item.crossSellPrice !== ''
+      ? Number(item.crossSellPrice)
+      : Number(item.price || 0);
+    onChange([
+      ...entries,
+      {
+        id: String(item.id),
+        name: item.name || '',
+        categoryId: String(item.category || item.categoryId || ''),
+        included: true,
+        price: defaultPrice
+      }
+    ]);
+  };
+
+  return (
+    <div className="mt-3 space-y-3 rounded-2xl border-2 border-gray-200 bg-white p-4">
+      <div>
+        <p className="text-sm font-black text-gray-900">提案する商品（{entries.length}品）</p>
+        <p className="mt-1 text-xs font-bold leading-relaxed text-gray-500">
+          品ごとに「代金をいただかない」か価格を決めます。選べる数は、きっかけの商品と同じ数までです。顧客画面で非表示の商品も、このステップの中だけお客様に出ます。
+        </p>
+      </div>
+
+      {entries.length > 0 && (
+        <ul className="divide-y divide-gray-100 rounded-xl border border-gray-100">
+          {entries.map((entry, index) => {
+            const menuItem = menuById[String(entry.id)];
+            const missing = !menuItem;
+            const isHidden = (menuItem?.customerVisibility || 'visible') === 'hidden';
+            return (
+              <li key={entry.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
+                <div className="flex shrink-0 flex-col">
+                  <button
+                    type="button"
+                    onClick={() => moveEntry(index, -1)}
+                    disabled={index === 0}
+                    className="text-gray-400 hover:text-gray-700 disabled:opacity-30"
+                    aria-label="上へ"
+                  >
+                    <ChevronUp size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => moveEntry(index, 1)}
+                    disabled={index === entries.length - 1}
+                    className="text-gray-400 hover:text-gray-700 disabled:opacity-30"
+                    aria-label="下へ"
+                  >
+                    <ChevronDown size={14} />
+                  </button>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className={`truncate text-sm font-black ${missing ? 'text-red-500' : 'text-gray-900'}`}>
+                    {menuItem?.name || entry.name || entry.id}
+                  </p>
+                  <p className="truncate text-[11px] font-bold text-gray-500">
+                    {missing
+                      ? 'メニューに見つかりません（削除された商品）'
+                      : `${getCategoryName(categories, menuItem.category || menuItem.categoryId)}・通常 ¥${Number(menuItem.price || 0).toLocaleString()}${isHidden ? '・顧客画面では非表示' : ''}`}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center rounded-xl border border-gray-200 bg-gray-50 p-0.5 text-xs font-black">
+                  <button
+                    type="button"
+                    onClick={() => updateEntry(entry.id, { included: true })}
+                    className={`rounded-lg px-2.5 py-1.5 ${entry.included ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500'}`}
+                  >
+                    代金なし
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateEntry(entry.id, { included: false })}
+                    className={`rounded-lg px-2.5 py-1.5 ${!entry.included ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500'}`}
+                  >
+                    価格
+                  </button>
+                </div>
+                {!entry.included && (
+                  <div className="relative w-24 shrink-0">
+                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-400">¥</span>
+                    <input
+                      type="number"
+                      min="0"
+                      value={entry.price ?? 0}
+                      onChange={(event) => updateEntry(entry.id, { price: event.target.value })}
+                      className="h-9 w-full rounded-xl border-2 border-gray-200 bg-white pl-6 pr-2 text-sm font-black outline-none focus:border-ui"
+                      aria-label={`${entry.name || '商品'}のセット価格`}
+                    />
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onChange(entries.filter((candidate) => String(candidate.id) !== String(entry.id)))}
+                  className="shrink-0 rounded-lg p-1.5 text-red-500 hover:bg-red-50"
+                  aria-label={`${entry.name || '商品'}を外す`}
+                >
+                  <Trash2 size={14} />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {hasIncluded && (
+        <div>
+          <span className="mb-1 block text-xs font-black text-gray-500">
+            「代金なし」の商品のお客様への表示（¥0 の代わりに出す文言）
+          </span>
+          <div className="mb-2 flex flex-wrap gap-2">
+            {INCLUDED_LABEL_PRESETS.map((preset) => {
+              const selected = (step.includedLabel || DEFAULT_INCLUDED_LABEL) === preset;
+              return (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => onChangeLabel(preset)}
+                  className={`rounded-full border px-3 py-1.5 text-xs font-black transition-colors ${
+                    selected
+                      ? 'border-ui bg-white text-ui ring-2 ring-ui-100'
+                      : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'
+                  }`}
+                >
+                  {preset}
+                </button>
+              );
+            })}
+          </div>
+          <input
+            value={step.includedLabel || ''}
+            onChange={(event) => onChangeLabel(event.target.value)}
+            placeholder={DEFAULT_INCLUDED_LABEL}
+            maxLength={20}
+            className="border-2 border-gray-200 bg-white hover:border-gray-300 w-full rounded-2xl px-4 py-3 text-sm font-bold outline-none focus:border-ui"
+          />
+        </div>
+      )}
+
+      <div className="rounded-xl bg-gray-50 p-3">
+        <p className="mb-2 text-xs font-black text-gray-500">商品を追加</p>
+        <div className="mb-2 grid grid-cols-2 gap-2">
+          <select
+            value={pickerCategoryId}
+            onChange={(event) => setPickerCategoryId(event.target.value)}
+            className="h-10 rounded-xl border-2 border-gray-200 bg-white px-2 text-sm font-bold outline-none focus:border-ui"
+          >
+            <option value="">すべてのカテゴリー</option>
+            {categories.map((category) => (
+              <option key={category.id} value={category.id}>{category.name || category.id}</option>
+            ))}
+          </select>
+          <input
+            value={keyword}
+            onChange={(event) => setKeyword(event.target.value)}
+            placeholder="商品名で探す"
+            className="h-10 rounded-xl border-2 border-gray-200 bg-white px-3 text-sm font-bold outline-none focus:border-ui"
+          />
+        </div>
+        <div className="max-h-60 space-y-1 overflow-y-auto">
+          {candidates.length === 0 ? (
+            <p className="py-3 text-center text-xs font-bold text-gray-500">該当する商品がありません</p>
+          ) : candidates.map((item) => {
+            const added = selectedIds.has(String(item.id));
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => addItem(item)}
+                disabled={added}
+                className="flex w-full items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 text-left text-sm font-bold hover:bg-gray-100 disabled:opacity-40"
+              >
+                <span className="min-w-0 truncate">
+                  {item.name || item.id}
+                  <span className="ml-2 text-[11px] text-gray-500">
+                    {getCategoryName(categories, item.category || item.categoryId)}・¥{Number(item.price || 0).toLocaleString()}
+                    {(item.customerVisibility || 'visible') === 'hidden' ? '・非表示' : ''}
+                  </span>
+                </span>
+                <span className="shrink-0 text-xs font-black text-ui">{added ? '追加済み' : '＋ 追加'}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const FlowStepEditor = ({
   flow,
   groups,
   categories,
+  menuItems,
   updateFlow
 }) => {
   const updateStep = (stepId, updater) => {
@@ -420,7 +679,8 @@ const FlowStepEditor = ({
                     ...current,
                     type: nextType,
                     categoryId: '',
-                    groupId: ''
+                    groupId: '',
+                    items: []
                   }));
                 }}
                 className="border-2 border-gray-200 bg-white hover:border-gray-300 w-full rounded-2xl px-3 py-3 text-sm font-bold outline-none focus:border-ui"
@@ -433,7 +693,13 @@ const FlowStepEditor = ({
               </select>
             </label>
 
-            {step.type === 'group' ? (
+            {step.type === 'items' ? (
+              <div className="flex items-end">
+                <p className="text-xs font-bold leading-relaxed text-gray-500">
+                  下で商品を1品ずつ選び、品ごとに「代金をいただかない」か価格を決めます。
+                </p>
+              </div>
+            ) : step.type === 'group' ? (
               <label>
                 <span className="mb-1 block text-xs font-black text-gray-500">
                   グループ
@@ -482,6 +748,26 @@ const FlowStepEditor = ({
             )}
           </div>
 
+          {step.type === 'items' && (
+            <StepItemsEditor
+              step={step}
+              menuItems={menuItems}
+              categories={categories}
+              onChange={(nextItems) => {
+                updateStep(step.id, (current) => ({
+                  ...current,
+                  items: nextItems
+                }));
+              }}
+              onChangeLabel={(nextLabel) => {
+                updateStep(step.id, (current) => ({
+                  ...current,
+                  includedLabel: nextLabel
+                }));
+              }}
+            />
+          )}
+
           <div className="mt-3 grid grid-cols-1 gap-3">
             <label>
               <span className="mb-1 block text-xs font-black text-gray-500">
@@ -525,6 +811,7 @@ const FlowStepEditor = ({
               />
             </label>
 
+            {step.type !== 'items' && (
             <div className={`rounded-2xl border-2 p-4 transition-colors ${
               step.includedInPrice ? 'border-ui bg-ui-50' : 'border-gray-200 bg-white'
             }`}>
@@ -596,6 +883,7 @@ const FlowStepEditor = ({
                 </div>
               )}
             </div>
+            )}
 
             <div>
               <span className="mb-1 block text-xs font-black text-gray-500">
@@ -697,7 +985,8 @@ const FlowEditor = ({
   flows,
   setFlows,
   groups,
-  categories
+  categories,
+  menuItems
 }) => {
   const [selectedFlowId, setSelectedFlowId] = useState('');
 
@@ -1061,6 +1350,7 @@ const FlowEditor = ({
               flow={selectedFlow}
               groups={groups}
               categories={categories}
+              menuItems={menuItems}
               updateFlow={(updater) => updateFlowById(selectedFlow.id, updater)}
             />
           </section>
@@ -1080,6 +1370,7 @@ const CrossSellSettings = ({ storeId, onSaved }) => {
   const [categories, setCategories] = useState([]);
   const [enabled, setEnabled] = useState(false);
   const [groups, setGroups] = useState([]);
+  const [menuItems, setMenuItems] = useState([]);
   const [flows, setFlows] = useState([]);
   const [visibilityDraft, setVisibilityDraft] = useState({});
   const [activeSection, setActiveSection] = useState('categories');
@@ -1111,12 +1402,25 @@ const CrossSellSettings = ({ storeId, onSaved }) => {
       setLoading(true);
 
       try {
-        const [categoriesSnapshot, crossSellSnapshot] = await Promise.all([
+        const [categoriesSnapshot, crossSellSnapshot, menuSnapshot] = await Promise.all([
           getDoc(doc(db, 'stores', storeId, 'settings', 'categories')),
-          getDoc(doc(db, 'stores', storeId, 'settings', 'crossSell'))
+          getDoc(doc(db, 'stores', storeId, 'settings', 'crossSell')),
+          getDocs(collection(db, 'stores', storeId, 'menuItems')).catch((menuError) => {
+            console.error('Failed to load menu items for cross sell:', menuError);
+            return null;
+          })
         ]);
 
         if (!mounted) return;
+
+        setMenuItems(
+          (menuSnapshot?.docs || [])
+            .map((menuDoc) => ({ id: menuDoc.id, ...menuDoc.data() }))
+            .sort((left, right) => (
+              Number(left.sortOrder ?? 999999) - Number(right.sortOrder ?? 999999)
+              || String(left.name || '').localeCompare(String(right.name || ''), 'ja')
+            ))
+        );
 
         const categoriesData = categoriesSnapshot.exists() ? categoriesSnapshot.data() : {};
         const rawCategories = Array.isArray(categoriesData.list) ? categoriesData.list : [];
@@ -1394,6 +1698,7 @@ const CrossSellSettings = ({ storeId, onSaved }) => {
           setFlows={setFlows}
           groups={groups}
           categories={categories}
+          menuItems={menuItems}
         />
         </section>
       )}

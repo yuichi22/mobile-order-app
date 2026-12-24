@@ -53,6 +53,7 @@ import {
 } from '../utils/sessionInvite';
 import { recordEntryEvent } from '../utils/entryTelemetry';
 import { serverNow, syncServerClock } from '../../../shared/utils/serverClock';
+import { getStepItemIds } from '../../../shared/utils/crossSellIncluded';
 
 const BOOTSTRAP_TIMEOUT_MS = 12000;
 
@@ -810,10 +811,36 @@ const {
     [menuItems]
   );
 
+  // クロスセルの「商品を指定」ステップに載っている商品の ID。
+  // 顧客画面で非表示(hidden)の商品も、そのステップの中だけは選べるようにする（セットだけで出す品）。
+  const crossSellStepItemIds = useMemo(() => {
+    const ids = new Set();
+    const flows = Array.isArray(crossSellSettings?.flows) ? crossSellSettings.flows : [];
+
+    flows
+      .filter((flow) => flow?.enabled !== false)
+      .forEach((flow) => {
+        (Array.isArray(flow?.steps) ? flow.steps : []).forEach((step) => {
+          getStepItemIds(step).forEach((id) => ids.add(id));
+        });
+      });
+
+    return ids;
+  }, [crossSellSettings]);
+
   const customerVisibleMenuItems = useMemo(() => {
     const todayKey = getLocalDateKey();
-    return availableMenuItems.filter((item) => isMenuItemCustomerVisible(item, todayKey));
-  }, [availableMenuItems]);
+    return availableMenuItems.flatMap((item) => {
+      if (isMenuItemCustomerVisible(item, todayKey)) return [item];
+
+      // 非表示の商品でも「商品を指定」ステップに載っていれば、そのステップ専用として残す
+      if ((item?.customerVisibility || 'visible') === 'hidden' && crossSellStepItemIds.has(String(item.id))) {
+        return [{ ...item, crossSellStepOnly: true }];
+      }
+
+      return [];
+    });
+  }, [availableMenuItems, crossSellStepItemIds]);
 
   const filteredMenuItems = useMemo(() => {
     if (!activeCategory) return [];
