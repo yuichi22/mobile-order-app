@@ -125,6 +125,7 @@ const CustomerApp = ({
     activeCategory,
     setActiveCategory,
     cart,
+    setCart,
     myOrderHistory,
     customerParticipantId,
 
@@ -309,6 +310,9 @@ const historySheetDragControls = useDragControls();
   const [noOrderVacateWarning, setNoOrderVacateWarning] = useState({ open: false, remainingMs: 0 });
   const [isLeavingNoOrderSession, setIsLeavingNoOrderSession] = useState(false);
   const returnCategoryIdAfterCrossSellRef = useRef('');
+  // クロスセル中の「戻る」で、そのステップで入れた商品を取り消すためのカートの控え。
+  // [0] = きっかけ商品を入れる前、[i] = ステップ i-1 で商品を選ぶ前（= ステップ i に来たとき）。
+  const crossSellCartSnapshotsRef = useRef([]);
   const crossSellAddedMessageTimerRef = useRef(null);
   
 
@@ -1258,10 +1262,20 @@ const handleConfirmedCartAdd = (item, quantity = 1, selectedOptions = [], extraP
     ...buildCrossSellSourcePayload(resolvedItem)
   };
 
+  const cartBeforeAdd = safeCart;
+  const stepIndexBeforeAdd = activeCrossSellStepIndex;
+  const wasAllowedInCurrentStep = isCrossSellActive && isCategoryAllowed(resolvedItem?.category || resolvedItem?.categoryId);
+
   confirmAddToCart(resolvedItem, quantity, selectedOptions, resolvedPayload);
 
   const wasCrossSellActive = isCrossSellActive;
   const handledByCrossSell = handleCartItemAdded(resolvedItem);
+
+  if (handledByCrossSell && !wasCrossSellActive) {
+    crossSellCartSnapshotsRef.current = [cartBeforeAdd];
+  } else if (handledByCrossSell && wasAllowedInCurrentStep) {
+    crossSellCartSnapshotsRef.current[stepIndexBeforeAdd + 1] = cartBeforeAdd;
+  }
 
   if (handledByCrossSell) {
     if (wasCrossSellActive) {
@@ -1282,20 +1296,42 @@ const handleConfirmedCartAdd = (item, quantity = 1, selectedOptions = [], extraP
 
 const handleSkipCrossSellStep = () => {
   clearCrossSellAddedMessage();
+  crossSellCartSnapshotsRef.current[activeCrossSellStepIndex + 1] = safeCart;
   skipCurrentCrossSellStep();
 };
 
+const getCartQuantityTotal = (items) => (
+  (Array.isArray(items) ? items : []).reduce((total, cartItem) => total + Number(cartItem?.quantity || 0), 0)
+);
+
 // スキップ禁止ステップの「戻る」。前のステップへ、最初のステップなら
 // フローを中断して元のカテゴリー画面に戻す(きっかけ商品はカートに残す)。
+// 「戻る」は取り消し: 1つ前のステップで選んだ商品をカートから外して選び直してもらう。
+// 最初のステップで戻ると、きっかけの商品（セット本体）もカートから外してフローを終える。
 const handleBackCrossSellStep = () => {
   clearCrossSellAddedMessage();
 
+  const snapshots = crossSellCartSnapshotsRef.current;
+  const currentIndex = activeCrossSellStepIndex;
   const movedToPreviousStep = goToPreviousCrossSellStep();
+  const restoreIndex = movedToPreviousStep ? currentIndex : 0;
+  const restoreCart = snapshots[restoreIndex];
+
+  if (Array.isArray(restoreCart)) {
+    setCart(restoreCart);
+  }
 
   if (!movedToPreviousStep) {
     setCrossSellCartCount(0);
+    crossSellCartSnapshotsRef.current = [];
     cancelCrossSellFlow?.();
     restoreCategoryBeforeCrossSell();
+    return;
+  }
+
+  crossSellCartSnapshotsRef.current = snapshots.slice(0, currentIndex);
+  if (Array.isArray(restoreCart)) {
+    setCrossSellCartCount(Math.max(getCartQuantityTotal(restoreCart) - getCartQuantityTotal(snapshots[0]), 0));
   }
 };
 
