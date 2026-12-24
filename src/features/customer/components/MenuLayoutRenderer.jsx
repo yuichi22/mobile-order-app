@@ -174,13 +174,23 @@ const MetaChips = ({ item }) => {
   );
 };
 
-const PriceDisplay = ({ item, className = '', labelSize = 'md', priceMode = 'normal', priceModeResolver = null }) => {
+const PriceDisplay = ({ item, className = '', labelSize = 'md', priceMode = 'normal', priceModeResolver = null, displayPriceResolver = null }) => {
   const labelClassName = labelSize === 'sm'
     ? 'text-[9px]'
     : 'text-[10px]';
 
   const resolvedPriceMode = typeof priceModeResolver === 'function' ? priceModeResolver(item) : priceMode;
-  const { price, label } = resolveDisplayPrice(item, resolvedPriceMode);
+  const resolvedDisplay = typeof displayPriceResolver === 'function' ? displayPriceResolver(item) : null;
+  const { price, label, includedText } = resolvedDisplay || resolveDisplayPrice(item, resolvedPriceMode);
+
+  // 「代金をいただかない（セット・コース料金に含む）」ステップの商品は ¥0 ではなく文言を出す
+  if (includedText) {
+    return (
+      <span className={`inline-flex items-baseline font-black tracking-tight text-gray-900 ${className}`}>
+        <span className="text-[0.8em] leading-tight">{includedText}</span>
+      </span>
+    );
+  }
 
   return (
     <span className={`inline-flex items-baseline gap-1.5 font-black tracking-tight text-gray-900 ${className}`}>
@@ -229,7 +239,7 @@ const getCardTapProps = (item, onOpen, orderingDisabled) => {
   };
 };
 
-const WideCard = ({ item, onAdd, onOpen, orderingDisabled, priceMode, priceModeResolver, customerThemeColor }) => (
+const WideCard = ({ item, onAdd, onOpen, orderingDisabled, priceMode, priceModeResolver, displayPriceResolver, customerThemeColor }) => (
   <div
     {...getCardTapProps(item, onOpen, orderingDisabled)}
     className={`flex flex-col overflow-hidden rounded-3xl bg-white shadow-[0_8px_28px_rgba(15,23,42,0.06)] animate-in fade-in duration-500 ${
@@ -267,6 +277,7 @@ const WideCard = ({ item, onAdd, onOpen, orderingDisabled, priceMode, priceModeR
   item={item}
   priceMode={priceMode}
   priceModeResolver={priceModeResolver}
+  displayPriceResolver={displayPriceResolver}
   className="shrink-0 text-lg leading-tight"
 />
       </div>
@@ -283,7 +294,7 @@ const WideCard = ({ item, onAdd, onOpen, orderingDisabled, priceMode, priceModeR
   </div>
 );
 
-const ListCard = ({ item, onAdd, onOpen, orderingDisabled, priceMode, priceModeResolver, customerThemeColor }) => (
+const ListCard = ({ item, onAdd, onOpen, orderingDisabled, priceMode, priceModeResolver, displayPriceResolver, customerThemeColor }) => (
   <div
     {...getCardTapProps(item, onOpen, orderingDisabled)}
     className={`flex items-center gap-4 rounded-3xl bg-white p-3 shadow-[0_4px_18px_rgba(15,23,42,0.05)] animate-in fade-in duration-300 ${
@@ -319,6 +330,7 @@ const ListCard = ({ item, onAdd, onOpen, orderingDisabled, priceMode, priceModeR
   item={item}
   priceMode={priceMode}
   priceModeResolver={priceModeResolver}
+  displayPriceResolver={displayPriceResolver}
   className="text-lg"
 />
 
@@ -332,7 +344,7 @@ const ListCard = ({ item, onAdd, onOpen, orderingDisabled, priceMode, priceModeR
   </div>
 );
 
-const GridCard = ({ item, onAdd, onOpen, orderingDisabled, priceMode, priceModeResolver, customerThemeColor }) => (
+const GridCard = ({ item, onAdd, onOpen, orderingDisabled, priceMode, priceModeResolver, displayPriceResolver, customerThemeColor }) => (
   <div
     {...getCardTapProps(item, onOpen, orderingDisabled)}
     className={`flex h-full flex-col overflow-hidden rounded-3xl bg-white shadow-[0_4px_16px_rgba(15,23,42,0.05)] animate-in fade-in duration-300 ${
@@ -379,6 +391,7 @@ const GridCard = ({ item, onAdd, onOpen, orderingDisabled, priceMode, priceModeR
   item={item}
   priceMode={priceMode}
   priceModeResolver={priceModeResolver}
+  displayPriceResolver={displayPriceResolver}
   labelSize="sm"
   className="text-[16px] leading-tight"
 />
@@ -387,7 +400,7 @@ const GridCard = ({ item, onAdd, onOpen, orderingDisabled, priceMode, priceModeR
   </div>
 );
 
-const LimitedCard = ({ item, onAdd, onOpen, orderingDisabled, priceMode, priceModeResolver, customerThemeColor }) => (
+const LimitedCard = ({ item, onAdd, onOpen, orderingDisabled, priceMode, priceModeResolver, displayPriceResolver, customerThemeColor }) => (
   <div
     {...getCardTapProps(item, onOpen, orderingDisabled)}
     className={`overflow-hidden rounded-3xl bg-white shadow-[0_10px_34px_rgba(15,23,42,0.08)] animate-in fade-in duration-500 ${
@@ -433,6 +446,7 @@ const LimitedCard = ({ item, onAdd, onOpen, orderingDisabled, priceMode, priceMo
   item={item}
   priceMode={priceMode}
   priceModeResolver={priceModeResolver}
+  displayPriceResolver={displayPriceResolver}
   className="shrink-0 text-xl leading-tight"
 />
       </div>
@@ -451,6 +465,7 @@ const MenuLayoutRenderer = ({
   orderingDisabled = false,
   priceMode = 'normal',
   priceModeResolver = null,
+  displayPriceResolver = null,
   customerThemeColor = ''
 }) => {
   if (!items || items.length === 0) {
@@ -477,6 +492,7 @@ const MenuLayoutRenderer = ({
   orderingDisabled={orderingDisabled}
   priceMode={priceMode}
   priceModeResolver={priceModeResolver}
+  displayPriceResolver={displayPriceResolver}
   customerThemeColor={customerThemeColor}
 />
       ))}

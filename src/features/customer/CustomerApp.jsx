@@ -32,6 +32,21 @@ import { recordEntryEvent } from './utils/entryTelemetry';
 import InviteHintIllustration from './components/InviteHintIllustration';
 import Code128Barcode from '../../shared/components/Code128Barcode';
 import { buildCheckoutBarcodeValue } from '../../shared/utils/checkoutBarcode';
+import {
+  DEFAULT_INCLUDED_LABEL,
+  getIncludedLabel,
+  getIncludedPriceText,
+  isIncludedStep
+} from '../../shared/utils/crossSellIncluded';
+
+// 商品マスタに「クロスセル・セット価格」が入っているか（未設定は null / 空）
+const hasItemCrossSellPrice = (item) => (
+  item?.crossSellPrice !== null
+  && item?.crossSellPrice !== undefined
+  && item?.crossSellPrice !== ''
+  && Number.isFinite(Number(item?.crossSellPrice))
+  && Number(item?.crossSellPrice) >= 0
+);
 
 const formatOrderTime = (value) => {
   try {
@@ -1065,6 +1080,11 @@ const layoutMode = headerCategories.find((category) => category.id === activeCat
       steps.forEach((step) => {
         const offerGroups = getStepOfferGroups(step);
 
+        const stepIncluded = isIncludedStep(step);
+
+        // 「代金をいただかない」ステップ以外は、商品にセット価格が無ければ対象外
+        if (!stepIncluded && !hasItemCrossSellPrice(item)) return;
+
         offerGroups.forEach((offerGroup) => {
           if (!isItemInCategoryIds(item, offerGroup.categoryIds)) return;
 
@@ -1075,8 +1095,13 @@ const layoutMode = headerCategories.find((category) => category.id === activeCat
 
           const sourceKey = getCrossSellOfferSourceKey(flow, offerGroup);
 
-          if (!bestOffer || remainingQuantity > bestOffer.remainingQuantity) {
+          const isBetter = !bestOffer
+            || (stepIncluded && !bestOffer.included)
+            || (stepIncluded === bestOffer.included && remainingQuantity > bestOffer.remainingQuantity);
+
+          if (isBetter) {
             bestOffer = {
+              included: stepIncluded,
               flow,
               step,
               offerGroup,
@@ -1098,19 +1123,10 @@ const layoutMode = headerCategories.find((category) => category.id === activeCat
     return Math.max(Number(offer?.remainingQuantity || 0), 0);
   };
 
-  const shouldUseCrossSellPriceForItem = (item) => {
-    const remainingQuantity = getRemainingCrossSellQuantityForItem(item);
-    const result = Boolean(
-      item?.crossSellPrice !== null
-      && item?.crossSellPrice !== undefined
-      && item?.crossSellPrice !== ''
-      && Number.isFinite(Number(item?.crossSellPrice))
-      && Number(item?.crossSellPrice) >= 0
-      && remainingQuantity > 0
-    );
-
-    return result;
-  };
+  const shouldUseCrossSellPriceForItem = (item) => (
+    // resolveCrossSellOfferForItem は「セット価格がある商品」か「代金をいただかないステップ」だけを返す
+    getRemainingCrossSellQuantityForItem(item) > 0
+  );
 
   const wouldExceedCrossSellLimit = (nextCart) => {
     if (!Array.isArray(nextCart)) return false;
@@ -1155,10 +1171,15 @@ const layoutMode = headerCategories.find((category) => category.id === activeCat
     const crossSellOffer = resolveCrossSellOfferForItem(item);
 
     if (shouldUseCrossSellPriceForItem(item) && crossSellOffer) {
+      const included = crossSellOffer.included === true;
+
       return {
         ...item,
-        price: Number(item.crossSellPrice),
-        priceLabelText: item.crossSellPriceLabelText || 'セット価格',
+        price: included ? 0 : Number(item.crossSellPrice),
+        priceLabelText: included
+          ? getIncludedLabel(crossSellOffer.step)
+          : (item.crossSellPriceLabelText || 'セット価格'),
+        includedInPrice: included,
         originalPrice: Number(item.price || 0),
         originalPriceLabelText: item.priceLabelText || '',
         appliedPriceMode: 'crossSell',
@@ -1219,6 +1240,7 @@ const buildItemForCrossSellResolve = (item) => {
   return {
     ...item,
     appliedPriceMode: 'normal',
+    includedInPrice: false,
     price: item.originalPrice ?? item.price,
     priceLabelText: item.originalPriceLabelText || item.priceLabelText || ''
   };
@@ -2490,14 +2512,15 @@ if (shouldWaitForSessionBeforeWelcome) {
                                 {item.serviceTimingLabel}
                               </span>
                             )}
-                            {item.appliedPriceMode === 'crossSell' && (
+                            {item.appliedPriceMode === 'crossSell' && !item.includedInPrice && (
                               <span className="ml-2 rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-black text-gray-600">
-                                セット価格
+                                {item.priceLabelText || 'セット価格'}
                               </span>
                             )}
                           </span>
-                          <span>
-                            ¥{(Number(item.unitPrice || 0) * Number(item.quantity || 0)).toLocaleString()}
+                          <span className="shrink-0">
+                            {getIncludedPriceText(item, Number(item.unitPrice || 0) * Number(item.quantity || 0))
+                              || `¥${(Number(item.unitPrice || 0) * Number(item.quantity || 0)).toLocaleString()}`}
                           </span>
                         </div>
 
@@ -3117,6 +3140,16 @@ if (shouldWaitForSessionBeforeWelcome) {
   priceModeResolver={(item) => (
     shouldUseCrossSellPriceForItem(item) ? 'crossSell' : 'normal'
   )}
+  displayPriceResolver={(item) => {
+    if (!shouldUseCrossSellPriceForItem(item)) return null;
+    const resolved = resolveOrderItemForCurrentMode(item);
+    if (resolved?.appliedPriceMode !== 'crossSell') return null;
+    return {
+      price: Number(resolved.price || 0),
+      label: resolved.priceLabelText || '',
+      includedText: resolved.includedInPrice ? (resolved.priceLabelText || DEFAULT_INCLUDED_LABEL) : null
+    };
+  }}
   customerThemeColor={customerThemeColor}
 />
 )}
@@ -3328,7 +3361,8 @@ if (shouldWaitForSessionBeforeWelcome) {
 
                           <div className="mt-4 flex items-center justify-between gap-4">
                             <span className="text-base font-black text-gray-900">
-                              ¥{(Number(item.unitPrice || 0) * Number(item.quantity || 0)).toLocaleString()}
+                              {getIncludedPriceText(item, Number(item.unitPrice || 0) * Number(item.quantity || 0))
+                                || `¥${(Number(item.unitPrice || 0) * Number(item.quantity || 0)).toLocaleString()}`}
                             </span>
 
                             {isCrossSellCartItem ? (

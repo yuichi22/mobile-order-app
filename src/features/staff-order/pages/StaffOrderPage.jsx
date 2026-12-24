@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 
 import { auth, db } from '../../../shared/api/firebase/client';
+import { getIncludedLabel, isIncludedStep } from '../../../shared/utils/crossSellIncluded';
 import LoadingSpinner from '../../../shared/components/feedback/LoadingSpinner';
 import FloorMapCanvas from '../../../shared/components/floor-map/FloorMapCanvas';
 import { useAuth } from '../../../app/providers/useAuth';
@@ -203,6 +204,17 @@ const hasCrossSellPrice = (item) => (
   && Number(item?.crossSellPrice) >= 0
 );
 
+// セット価格の単価と表示名。「代金をいただかない」ステップのオファーは 0円＋ステップの文言。
+const getOfferSetPrice = (item, offer) => (
+  offer?.included ? 0 : Number(item?.crossSellPrice || 0)
+);
+
+const getOfferSetPriceLabel = (item, offer) => (
+  offer?.included
+    ? (offer.includedLabel || 'セットに含まれます')
+    : (item?.crossSellPriceLabelText || 'セット価格')
+);
+
 const getCartLineKey = (item) => String(item.cartId || item.id || '');
 
 const getMenuCartQuantity = (cartItems = [], menuItem = {}, crossSellOffer = null) => {
@@ -316,6 +328,7 @@ const normalizeOrderItemForSetPrice = (item = {}, order = {}, itemIndex = 0) => 
       ? 'crossSell'
       : 'normal',
     priceLabelText: item.priceLabelText || '',
+    includedInPrice: item.includedInPrice === true,
     originalPriceLabelText: item.originalPriceLabelText || '',
     crossSellSourceKey: item.crossSellSourceKey || item.sourceKey || '',
     crossSellSourceFlowId: item.crossSellSourceFlowId || item.sourceFlowId || '',
@@ -460,10 +473,14 @@ const getFlowOfferGroups = (flow = {}, crossSellSettings = {}) => {
   steps.forEach((step) => {
     if (!step || step.type === 'none') return;
 
+    const includedFields = isIncludedStep(step)
+      ? { includedInPrice: true, includedLabel: getIncludedLabel(step) }
+      : {};
+
     if (step.groupId) {
       const groupId = String(step.groupId);
       const matched = allGroups.find((group) => String(group.id || group.groupId || group.key || '') === groupId);
-      pushGroup(matched || { id: groupId, groupId, categoryIds: [] }, groupId);
+      pushGroup({ ...(matched || { id: groupId, groupId, categoryIds: [] }), ...includedFields }, groupId);
       return;
     }
 
@@ -473,7 +490,8 @@ const getFlowOfferGroups = (flow = {}, crossSellSettings = {}) => {
         id: `${String(flow.id || flow.key || 'flow')}:${String(step.id || categoryId)}`,
         key: `${String(flow.id || flow.key || 'flow')}:${String(step.id || categoryId)}`,
         categoryIds: [categoryId],
-        name: step.title || ''
+        name: step.title || '',
+        ...includedFields
       });
     }
   });
@@ -527,8 +545,7 @@ const getAllOfferCategoryIdsFromSettings = (crossSellSettings = {}) => {
 };
 
 const resolveSetPriceOfferForItem = (item, cartItems = [], crossSellSettings = {}) => {
-  if (!hasCrossSellPrice(item)) return null;
-
+  const itemHasSetPrice = hasCrossSellPrice(item);
   const itemCategoryId = getCategoryId(item);
   if (!itemCategoryId) return null;
 
@@ -558,6 +575,10 @@ const resolveSetPriceOfferForItem = (item, cartItems = [], crossSellSettings = {
 
       if (offerCategoryIds.length > 0 && !offerCategoryIds.includes(itemCategoryId)) continue;
 
+      // 「代金をいただかない」ステップ以外は、商品にセット価格が無ければ対象外
+      const included = offerGroup.includedInPrice === true;
+      if (!included && !itemHasSetPrice) continue;
+
       const offerGroupKey = getOfferGroupKey(offerGroup) || `${String(flow.id || flow.key || 'flow')}:offer`;
       const usedQuantity = cartItems
         .filter(isCrossSellCartItem)
@@ -583,7 +604,9 @@ const resolveSetPriceOfferForItem = (item, cartItems = [], crossSellSettings = {
         offerGroup,
         offerGroupKey,
         offerCategoryIds: offerCategoryIds.length > 0 ? offerCategoryIds : [itemCategoryId],
-        remainingQuantity
+        remainingQuantity,
+        included,
+        includedLabel: included ? String(offerGroup.includedLabel || '') : ''
       };
     }
 
@@ -591,7 +614,7 @@ const resolveSetPriceOfferForItem = (item, cartItems = [], crossSellSettings = {
 
   // crossSellSettings が未設定・読み込み未完了の場合だけ、最低限のフォールバックを許可する。
   // 実設定がある場合は、flow/step/group の実データだけで判定する。
-  if (flows.length === 0) {
+  if (flows.length === 0 && itemHasSetPrice) {
     const normalQuantity = cartItems
       .filter((cartItem) => !isCrossSellCartItem(cartItem))
       .reduce((sum, cartItem) => sum + Number(cartItem.quantity || 0), 0);
@@ -692,6 +715,7 @@ const normalizeCartSetPriceBalance = (items = [], existingItems = []) => {
     return {
       ...item,
       appliedPriceMode: 'normal',
+      includedInPrice: false,
       unitPrice: Number(item.originalPrice ?? item.price ?? item.unitPrice ?? 0),
       price: Number(item.originalPrice ?? item.price ?? item.unitPrice ?? 0),
       priceLabelText: item.originalPriceLabelText || item.priceLabelText || '',
@@ -856,7 +880,7 @@ const findSetPriceReplacementItems = ({
           const offer = resolveSetPriceOfferForItem(menuItem, referenceItems, crossSellSettings);
           return String(offer?.offerGroupKey || '') === sourceGroupKey;
         })
-        .filter(hasCrossSellPrice)
+        .filter((menuItem) => targetItem.includedInPrice === true || hasCrossSellPrice(menuItem))
         .sort((left, right) => {
           const leftOrder = Number(left.sortOrder ?? left.order ?? 999999);
           const rightOrder = Number(right.sortOrder ?? right.order ?? 999999);
@@ -1354,7 +1378,8 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
       const currentCart = Array.isArray(current) ? current : [];
       const targetKey = getCartLineKey(replaceSetPriceTarget);
       const normalPrice = getMenuPrice(replacementItem);
-      const setPrice = Number(replacementItem.crossSellPrice);
+      const keepsIncluded = replaceSetPriceTarget.includedInPrice === true;
+      const setPrice = keepsIncluded ? 0 : Number(replacementItem.crossSellPrice);
 
       return currentCart.map((cartItem) => {
         if (getCartLineKey(cartItem) !== targetKey) return cartItem;
@@ -1371,7 +1396,10 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
           kitchenName: replacementItem.kitchenName || '',
           allowsTakeout: replacementItem.allowsTakeout !== false,
           allergens: replacementItem.allergens || [],
-          priceLabelText: replacementItem.crossSellPriceLabelText || 'セット価格',
+          priceLabelText: keepsIncluded
+            ? (cartItem.priceLabelText || 'セットに含まれます')
+            : (replacementItem.crossSellPriceLabelText || 'セット価格'),
+          includedInPrice: keepsIncluded,
           originalPriceLabelText: replacementItem.priceLabelText || ''
         };
       });
@@ -1484,7 +1512,7 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
       }
 
       const appliedPriceMode = canUseCrossSellPrice ? 'crossSell' : 'normal';
-      const baseUnitPrice = canUseCrossSellPrice ? Number(item.crossSellPrice) : normalPrice;
+      const baseUnitPrice = canUseCrossSellPrice ? getOfferSetPrice(item, crossSellOffer) : normalPrice;
       const unitPrice = baseUnitPrice + optionsTotal;
       // セット価格行は常にユニーク cartId。通常価格行はオプションが完全一致する行だけ同一視する。
       const cartId = appliedPriceMode === 'crossSell'
@@ -1511,7 +1539,8 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
         serviceTiming: '',
         serviceTimingLabel: '',
         appliedPriceMode,
-        priceLabelText: canUseCrossSellPrice ? (item.crossSellPriceLabelText || 'セット価格') : (item.priceLabelText || ''),
+        priceLabelText: canUseCrossSellPrice ? getOfferSetPriceLabel(item, crossSellOffer) : (item.priceLabelText || ''),
+        includedInPrice: canUseCrossSellPrice && crossSellOffer?.included === true,
         originalPriceLabelText: canUseCrossSellPrice ? (item.priceLabelText || '') : '',
         crossSellSourceKey: canUseCrossSellPrice
           ? `${String(crossSellOffer?.flow?.id || crossSellOffer?.flow?.key || 'staff-flow')}:${String(crossSellOffer?.offerGroupKey || 'group')}`
@@ -2151,7 +2180,9 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
                           {isReplaceMode ? (
                             <div className="mt-2 space-y-1">
                               <p className="inline-flex rounded-full bg-ui-50 px-3 py-1.5 text-sm font-black text-ui">
-                                セット価格 {formatMoney(Number(item.crossSellPrice))}
+                                {replaceSetPriceTarget?.includedInPrice
+                                  ? `${replaceSetPriceTarget.priceLabelText || 'セットに含まれます'} ${formatMoney(0)}`
+                                  : `セット価格 ${formatMoney(Number(item.crossSellPrice))}`}
                               </p>
                               {item.kitchenName && (
                                 <p className="text-[11px] font-bold text-gray-500">
@@ -2165,7 +2196,7 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
                                 通常価格 {formatMoney(normalPrice)}
                               </p>
                               <p className="inline-flex rounded-full bg-ui-50 px-3 py-1.5 text-sm font-black text-ui">
-                                セット価格 {formatMoney(Number(item.crossSellPrice))}
+                                {getOfferSetPriceLabel(item, setPriceOffer)} {formatMoney(getOfferSetPrice(item, setPriceOffer))}
                               </p>
                             </div>
                           ) : (
@@ -2272,7 +2303,7 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
                                 セット価格分
                               </p>
                               <p className="mt-1 text-2xl font-black text-ui">
-                                {formatMoney(Number(item.crossSellPrice))}
+                                {formatMoney(Number(setPriceCartLine?.baseUnitPrice ?? (setPriceCartLine?.includedInPrice ? 0 : item.crossSellPrice) ?? 0))}
                               </p>
                             </div>
 
@@ -2494,8 +2525,11 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
 
       {optionModalItem && (() => {
         const isSetPriceModal = optionModalPriceMode === 'crossSell';
+        const modalSetOffer = isSetPriceModal
+          ? resolveSetPriceOfferForItem(optionModalItem, setPriceReferenceItems, crossSellSettings || {})
+          : null;
         const modalBasePrice = isSetPriceModal
-          ? Number(optionModalItem.crossSellPrice)
+          ? getOfferSetPrice(optionModalItem, modalSetOffer)
           : getMenuPrice(optionModalItem);
         const modalSelectedOptions = flattenSelectedOptions(optionSelections);
         const modalOptionsTotal = getSelectedOptionsTotal(modalSelectedOptions);
@@ -2513,7 +2547,7 @@ const StaffOrderPage = ({ storeId, headerAction = null }) => {
                   <div className="mt-2">
                     {isSetPriceModal ? (
                       <span className="inline-flex rounded-full bg-ui-50 px-3 py-1.5 text-sm font-black text-ui">
-                        セット価格 {formatMoney(modalBasePrice)}
+                        {getOfferSetPriceLabel(optionModalItem, modalSetOffer)} {formatMoney(modalBasePrice)}
                       </span>
                     ) : (
                       <span className="text-xl font-black text-ui">

@@ -21,6 +21,10 @@ import {
 
 import { db } from '../../../../shared/api/firebase/client';
 import LoadingSpinner from '../../../../shared/components/feedback/LoadingSpinner';
+import {
+  DEFAULT_INCLUDED_LABEL,
+  INCLUDED_LABEL_PRESETS
+} from '../../../../shared/utils/crossSellIncluded';
 
 const createId = (prefix) => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -72,7 +76,9 @@ const createBlankStep = () => ({
   description: '',
   skipLabel: 'おすすめを閉じる',
   skipMode: 'skip',
-  backLabel: ''
+  backLabel: '',
+  includedInPrice: false,
+  includedLabel: DEFAULT_INCLUDED_LABEL
 });
 
 const createBlankFlow = () => ({
@@ -107,7 +113,9 @@ const normalizeFlowForForm = (flow) => {
           description: step?.description || '',
           skipLabel: step?.skipLabel || 'おすすめを閉じる',
           skipMode: step?.skipMode === 'backOnly' ? 'backOnly' : 'skip',
-          backLabel: step?.backLabel || ''
+          backLabel: step?.backLabel || '',
+          includedInPrice: step?.includedInPrice === true,
+          includedLabel: step?.includedLabel || DEFAULT_INCLUDED_LABEL
         }))
       : [createBlankStep()]
   };
@@ -125,7 +133,11 @@ const prepareFlowForSave = (flow) => {
       ...(step.description ? { description: step.description } : {}),
       skipLabel: step.skipLabel || 'おすすめを閉じる',
       skipMode: step.skipMode === 'backOnly' ? 'backOnly' : 'skip',
-      ...(step.backLabel ? { backLabel: step.backLabel } : {})
+      ...(step.backLabel ? { backLabel: step.backLabel } : {}),
+      includedInPrice: step.includedInPrice === true,
+      ...(step.includedInPrice === true
+        ? { includedLabel: String(step.includedLabel || '').trim() || DEFAULT_INCLUDED_LABEL }
+        : {})
     }))
     .filter((step) => (
       step.type === 'group'
@@ -512,6 +524,78 @@ const FlowStepEditor = ({
                 className="border-2 border-gray-200 bg-white hover:border-gray-300 w-full rounded-2xl px-4 py-3 text-sm font-bold outline-none focus:border-ui"
               />
             </label>
+
+            <div className={`rounded-2xl border-2 p-4 transition-colors ${
+              step.includedInPrice ? 'border-ui bg-ui-50' : 'border-gray-200 bg-white'
+            }`}>
+              <label className="flex cursor-pointer items-start gap-3">
+                <input
+                  type="checkbox"
+                  checked={step.includedInPrice === true}
+                  onChange={(event) => {
+                    const checked = event.target.checked;
+                    updateStep(step.id, (current) => ({
+                      ...current,
+                      includedInPrice: checked,
+                      includedLabel: current.includedLabel || DEFAULT_INCLUDED_LABEL
+                    }));
+                  }}
+                  className="mt-1 h-4 w-4 shrink-0"
+                />
+                <span className="min-w-0">
+                  <span className="block text-sm font-black text-gray-900">
+                    代金をいただかない（セット・コース料金に含む）
+                  </span>
+                  <span className="mt-1 block text-xs font-bold leading-relaxed text-gray-500">
+                    このステップで選ばれた商品は0円で注文に入ります。いつものメニューをそのまま使えるので、0円の商品を別に作る必要はありません。選べる数は、きっかけの商品と同じ数までです。オプションの追加料金はいただきます。
+                  </span>
+                </span>
+              </label>
+
+              {step.includedInPrice && (
+                <div className="mt-4">
+                  <span className="mb-1 block text-xs font-black text-gray-500">
+                    お客様への表示（¥0 の代わりに出す文言）
+                  </span>
+                  <div className="mb-2 flex flex-wrap gap-2">
+                    {INCLUDED_LABEL_PRESETS.map((preset) => {
+                      const selected = (step.includedLabel || DEFAULT_INCLUDED_LABEL) === preset;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => {
+                            updateStep(step.id, (current) => ({
+                              ...current,
+                              includedLabel: preset
+                            }));
+                          }}
+                          className={`rounded-full border px-3 py-1.5 text-xs font-black transition-colors ${
+                            selected
+                              ? 'border-ui bg-white text-ui ring-2 ring-ui-100'
+                              : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <input
+                    value={step.includedLabel || ''}
+                    onChange={(event) => {
+                      updateStep(step.id, (current) => ({
+                        ...current,
+                        includedLabel: event.target.value
+                      }));
+                    }}
+                    placeholder={DEFAULT_INCLUDED_LABEL}
+                    maxLength={20}
+                    className="border-2 border-gray-200 bg-white hover:border-gray-300 w-full rounded-2xl px-4 py-3 text-sm font-bold outline-none focus:border-ui"
+                  />
+                </div>
+              )}
+            </div>
 
             <div>
               <span className="mb-1 block text-xs font-black text-gray-500">
