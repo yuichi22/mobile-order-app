@@ -11,13 +11,14 @@ const docsOf = (snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
 export const loadInventoryOverviewData = async (storeId) => {
   if (!storeId || typeof storeId !== 'string') throw new Error('invalid storeId');
-  const [productsSnap, netMovesSnap, brandsSnap, suppliersSnap, areasSnap] = await Promise.all([
+  const [productsSnap, netMovesSnap, brandsSnap, suppliersSnap, areasSnap, groupsSnap] = await Promise.all([
     getDocs(query(storeCollectionRef(storeId, 'products'), where('inventoryQuantity', '>', 0))),
     // ネットで売れた日: 商品に記録が無いので入出庫履歴から取る(長期在庫の「最後に売れた日」に足す)。
     getDocs(query(storeCollectionRef(storeId, 'stockMovements'), where('type', 'in', NET_SALE_MOVEMENT_TYPES))),
     getDocs(storeCollectionRef(storeId, 'brands')),
     getDocs(storeCollectionRef(storeId, 'suppliers')),
-    getDocs(storeCollectionRef(storeId, 'productSalesAreas'))
+    getDocs(storeCollectionRef(storeId, 'productSalesAreas')),
+    getDocs(storeCollectionRef(storeId, 'productCategoryGroups'))
   ]);
   const lastNetSold = new Map();
   netMovesSnap.docs.forEach((d) => {
@@ -31,7 +32,8 @@ export const loadInventoryOverviewData = async (storeId) => {
     maps: buildLookupMaps({
       brands: docsOf(brandsSnap),
       suppliers: docsOf(suppliersSnap),
-      salesAreas: docsOf(areasSnap)
+      salesAreas: docsOf(areasSnap),
+      categoryGroups: docsOf(groupsSnap)
     }),
     loadedAt: Date.now()
   };

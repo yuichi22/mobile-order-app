@@ -291,7 +291,7 @@ export const StockValuePanel = ({ storeId, onOpenSalesAreas = null }) => {
     <div className="rounded-3xl border border-gray-200 bg-white p-6">
       <PanelHeader
         title="在高確認（売り場別・税抜）"
-        description="いまの在庫を売り場ごとに集計します。売り場を押すとブランドが在高の多い順に、ブランドを押すと商品が並びます。原価は現在の原価（商品原価 > 掛け率 > ブランド > 仕入先 > 売り場）で計算します。"
+        description="いまの在庫を売り場ごとに集計します。売り場を押すとブランドが在高の多い順に、ブランドを押すと商品が並びます。原価は現在の原価（商品原価 > 掛け率 > ブランド > 仕入先 > カテゴリーグループ > 売り場）で計算します。"
         loading={loading}
         loadedAt={data?.loadedAt}
         onReload={reload}

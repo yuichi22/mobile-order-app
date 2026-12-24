@@ -1510,7 +1510,7 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
       const nowIso = new Date().toISOString();
       const businessDate = nowIso.slice(0, 10);
 
-      // 原価(掛け率)連鎖の解決。優先度: 商品個別原価 > 商品掛け率 > ブランド掛け率 > 仕入先掛け率 > 売り場原価率。
+      // 原価(掛け率)連鎖の解決。優先度: 商品個別原価 > 商品掛け率 > ブランド掛け率 > 仕入先掛け率 > カテゴリーグループ原価率 > 売り場原価率。
       // 既存の掛け率(brand/supplier.defaultCostRate, product.supplierCostRate)は読むだけ(編集中の値は上書きしない)。
       const pickRate = (value) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : null);
       const brandById = new Map();
@@ -1528,6 +1528,11 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
         if (rate === null) return;
         if (area.id) salesAreaRateById.set(String(area.id), rate);
         if (area.name) salesAreaRateByName.set(String(area.name), rate);
+      });
+      const groupRateById = new Map();
+      (productMasterCategoryGroups || []).forEach((group) => {
+        const rate = pickRate(group?.costRate);
+        if (rate !== null && group.id) groupRateById.set(String(group.id), rate);
       });
       const resolveSalesAreaRate = (item) => {
         if (item.salesAreaId && salesAreaRateById.has(String(item.salesAreaId))) return salesAreaRateById.get(String(item.salesAreaId));
@@ -1550,6 +1555,8 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
         if (brandRate !== null) return { source: 'brand_rate', rate: brandRate };
         const supplierRate = pickRate(supplier?.defaultCostRate);
         if (supplierRate !== null) return { source: 'supplier_rate', rate: supplierRate };
+        const groupRate = item.categoryGroupId ? (groupRateById.get(String(item.categoryGroupId)) ?? null) : null;
+        if (groupRate !== null) return { source: 'category_group_rate', rate: groupRate };
         const areaRate = resolveSalesAreaRate(item);
         if (areaRate !== null) return { source: 'sales_area_rate', rate: areaRate };
         return { source: null, rate: null };

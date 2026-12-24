@@ -7102,7 +7102,9 @@ export const SimpleMasterPanel = ({
         ? ''
         : (item.groupName || productCategoryGroups.find((group) => group.id === item.groupId)?.name || '');
       const taxLabel = item.taxRateType !== undefined ? `税率: ${formatMasterTaxRateLabel(item, defaultTaxRate)}` : '';
-      const headline = [parentGroupName, taxLabel].filter(Boolean).join(' / ');
+      const groupCostRate = Number(item.costRate);
+      const groupRateLabel = isGroup && Number.isFinite(groupCostRate) && groupCostRate > 0 ? `原価率: ${item.costRate}%` : '';
+      const headline = [parentGroupName, taxLabel, groupRateLabel].filter(Boolean).join(' / ');
 
       return (
         <div className="mt-1 space-y-2">
