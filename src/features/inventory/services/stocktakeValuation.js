@@ -4,7 +4,7 @@
 //   1. 確定時に functions(costLayers.js trimCostLayersOnStocktakeComplete)が明細へ控えた
 //      入庫ロット残(costLayerSnapshot)を「新しいロットから」実数に割り当てる(先入先出なので残るのは新しい入庫分)。
 //   2. ロットより多い分・原価なしロット・控えの無い商品(ロットなし/機能導入前の在庫/過去の棚卸し)は
-//      現在の原価(商品原価 > 商品掛け率 > ブランド > 仕入先 > 売り場)で埋める。
+//      現在の原価(商品原価 > 商品掛け率 > ブランド > 仕入先 > カテゴリーグループ > 売り場)で埋める。
 //   3. それでも決まらない分は0円で「原価不明」に数える。
 
 export const positiveRate = (value) => {
@@ -13,7 +13,7 @@ export const positiveRate = (value) => {
 };
 
 // 現在の原価(1個あたり)。null = 原価を決められない。
-export const resolveCurrentUnitCost = (product, unitPrice, { taxMode, brandMap, supplierMap, areaRateMap }) => {
+export const resolveCurrentUnitCost = (product, unitPrice, { taxMode, brandMap, supplierMap, areaRateMap, groupRateMap = new Map() }) => {
   const costField = taxMode === 'included' ? 'costTaxIncluded' : 'costTaxExcluded';
   const direct = Number(product[costField]);
   if (Number.isFinite(direct) && direct > 0) return direct;
@@ -22,6 +22,7 @@ export const resolveCurrentUnitCost = (product, unitPrice, { taxMode, brandMap, 
   let rate = positiveRate(product.supplierCostRate)
     ?? positiveRate(brand?.defaultCostRate)
     ?? positiveRate(supplier?.defaultCostRate);
+  if (rate == null && product.categoryGroupId) rate = groupRateMap.get(String(product.categoryGroupId)) ?? null;
   if (rate == null && product.salesAreaId) rate = areaRateMap.get(String(product.salesAreaId)) ?? null;
   if (rate != null && Number.isFinite(unitPrice)) return unitPrice * Math.min(100, rate) / 100;
   return null;
@@ -62,8 +63,8 @@ export const valueStocktakeItem = (item, product, qty, unitPrice, ctx) => {
 };
 
 // 売り場別集計。items は棚卸し明細(id=productId)、productMap は Map(productId → 商品)。
-export const summarizeStocktakeValuation = (items, productMap, { taxMode = 'excluded', brandMap, supplierMap, areaNameMap, areaRateMap }) => {
-  const ctx = { taxMode, brandMap, supplierMap, areaRateMap };
+export const summarizeStocktakeValuation = (items, productMap, { taxMode = 'excluded', brandMap, supplierMap, areaNameMap, areaRateMap, groupRateMap }) => {
+  const ctx = { taxMode, brandMap, supplierMap, areaRateMap, groupRateMap };
   const priceField = taxMode === 'included' ? 'priceTaxIncluded' : 'priceTaxExcluded';
   const emptyAgg = () => ({ qty: 0, retail: 0, cost: 0, noCostItems: 0, lotQty: 0, currentCostQty: 0 });
   const areaAgg = new Map();

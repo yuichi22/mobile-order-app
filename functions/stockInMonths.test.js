@@ -67,3 +67,10 @@ test("monthRange", () => {
   assert.deepEqual(monthRange("2026-11", "2027-02"), ["2026-11", "2026-12", "2027-01", "2027-02"]);
   assert.deepEqual(monthRange("2026-07", "2026-07"), ["2026-07"]);
 });
+
+test("currentUnitCost: カテゴリーグループの原価率は仕入先の次・売り場の前", () => {
+  const product = { priceTaxExcluded: 1000, categoryGroupId: "g1" };
+  assert.equal(currentUnitCost(product, null, null, { costRate: 60 }, { costRate: 40 }), 400);
+  assert.equal(currentUnitCost(product, null, { defaultCostRate: 50 }, { costRate: 60 }, { costRate: 40 }), 500);
+  assert.equal(currentUnitCost(product, null, null, { costRate: 60 }, null), 600);
+});

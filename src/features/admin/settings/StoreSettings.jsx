@@ -2184,6 +2184,8 @@ const PosDummyTabbedPage = ({ item, productMaster, storeId, defaultTaxRate = 10,
           onSaveChildItem={productMaster?.saveCategory}
           fields={[
             { id: 'name', label: 'グループ名' },
+            // 商品・ブランド・仕入先に掛け率が無い商品の原価に使う(売場の原価率より先)。原価=売価×原価率。
+            { id: 'costRate', label: '原価率 %', type: 'number', helpText: '商品・ブランド・仕入先に掛け率が無い商品の原価に使う原価率です（売場の原価率より優先）。例: 60 → 原価=売価×60%。空欄なら売場の原価率を使います。' },
             ...GENDER_OPTION_FIELDS,
           ]}
           onSave={productMaster?.saveCategoryGroup}
