@@ -375,7 +375,7 @@ const GroupEditor = ({
 // 種類「商品を指定」のステップで、商品を1品ずつ選び、品ごとに
 // 「代金をいただかない（0円）」か「価格（セット価格）」を決める。
 // 商品のカテゴリーは問わないので、0円の複製商品を専用カテゴリーに作らなくてよい。
-// 顧客画面で非表示の商品も選べる（このステップの中だけお客様に出る）。
+// 候補は顧客画面に表示中の商品だけ。「非表示の商品も出す」で非表示の商品も選べる（このステップの中だけお客様に出る）。
 const StepItemsEditor = ({
   step,
   menuItems,
@@ -385,6 +385,7 @@ const StepItemsEditor = ({
 }) => {
   const [pickerCategoryId, setPickerCategoryId] = useState('');
   const [keyword, setKeyword] = useState('');
+  const [includeHidden, setIncludeHidden] = useState(false);
 
   const entries = normalizeArray(step.items);
   const selectedIds = new Set(entries.map((entry) => String(entry.id)));
@@ -395,10 +396,11 @@ const StepItemsEditor = ({
   const candidates = useMemo(() => {
     const normalizedKeyword = keyword.trim().toLowerCase();
     return normalizeArray(menuItems)
+      .filter((item) => includeHidden || (item.customerVisibility || 'visible') !== 'hidden')
       .filter((item) => !pickerCategoryId || String(item.category || item.categoryId || '') === pickerCategoryId)
       .filter((item) => !normalizedKeyword || String(item.name || '').toLowerCase().includes(normalizedKeyword))
       .slice(0, 60);
-  }, [keyword, menuItems, pickerCategoryId]);
+  }, [includeHidden, keyword, menuItems, pickerCategoryId]);
 
   const hasIncluded = entries.some((entry) => entry.included);
 
@@ -439,7 +441,7 @@ const StepItemsEditor = ({
       <div>
         <p className="text-sm font-black text-gray-900">提案する商品（{entries.length}品）</p>
         <p className="mt-1 text-xs font-bold leading-relaxed text-gray-500">
-          品ごとに「代金をいただかない」か価格を決めます。選べる数は、きっかけの商品と同じ数までです。顧客画面で非表示の商品も、このステップの中だけお客様に出ます。
+          品ごとに「代金をいただかない」か価格を決めます。選べる数は、きっかけの商品と同じ数までです。顧客画面で非表示の商品は「非表示の商品も出す」で選べ、このステップの中だけお客様に出ます。
         </p>
       </div>
 
@@ -578,6 +580,15 @@ const StepItemsEditor = ({
             className="h-10 rounded-xl border-2 border-gray-200 bg-white px-3 text-sm font-bold outline-none focus:border-ui"
           />
         </div>
+        <label className="mb-2 flex items-center gap-2 text-xs font-bold text-gray-600">
+          <input
+            type="checkbox"
+            checked={includeHidden}
+            onChange={(event) => setIncludeHidden(event.target.checked)}
+            className="h-4 w-4 accent-ui"
+          />
+          顧客画面で非表示の商品も出す
+        </label>
         <div className="max-h-60 space-y-1 overflow-y-auto">
           {candidates.length === 0 ? (
             <p className="py-3 text-center text-xs font-bold text-gray-500">該当する商品がありません</p>
