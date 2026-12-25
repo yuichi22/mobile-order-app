@@ -186,7 +186,8 @@ const buildOrderAnalyticsRecord = (order, transaction, allocatedAmount = 0, tran
       : []
 });
 
-export const useDailyTransactions = ({ storeId, targetDate }) => {
+// endDate を渡すと targetDate〜endDate の期間（両端の日を含む）で読む。省略時は targetDate の1日。
+export const useDailyTransactions = ({ storeId, targetDate, endDate = null }) => {
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -201,7 +202,7 @@ export const useDailyTransactions = ({ storeId, targetDate }) => {
     setLoading(true);
 
     const start = toStartOfDay(targetDate);
-    const end = toEndOfDay(targetDate);
+    const end = toEndOfDay(endDate && endDate > start ? endDate : targetDate);
     const startTimestamp = Timestamp.fromDate(start);
     const endTimestamp = Timestamp.fromDate(end);
     const transactionsCollection = collection(db, 'stores', storeId, 'transactions');
@@ -341,7 +342,7 @@ export const useDailyTransactions = ({ storeId, targetDate }) => {
     return () => {
       isActive = false;
     };
-  }, [storeId, targetDate]);
+  }, [storeId, targetDate, endDate]);
 
   return { transactions, loading };
 };
