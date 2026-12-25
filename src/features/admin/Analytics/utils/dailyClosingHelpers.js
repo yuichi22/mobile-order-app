@@ -580,7 +580,13 @@ const addAdjustmentEntry = (summary, key, entry, fallbackIndex = 0) => {
   if (amount <= 0) return;
 
   const quantity = Math.max(1, Number(entry?.quantity ?? entry?.count ?? 1) || 1);
-  const id = entry.id || entry.name || entry.label || `${key}_${fallbackIndex}`;
+  // 単品割引の販促費・金券は id が区分名そのもの('promo_expense' 等)で保存されている。id で束ねると
+  // その日最初の明細の名前(例: 「589-6279203 / 販促費 50%引き」)に他の商品の分まで合算され、
+  // 食品の販促費が見えなくなる(2026-12 HAUS)。区分名の id は名前で分ける。
+  const rawId = entry.id || '';
+  const isCategoryId = rawId === 'promo_expense' || rawId === 'voucher_payment' || rawId === 'sales_discount';
+  const id = (isCategoryId ? (entry.name || entry.label || rawId) : rawId)
+    || entry.name || entry.label || `${key}_${fallbackIndex}`;
   const name = entry.name || entry.label || (key === 'promoExpenses' ? '販促費' : '金券/売掛');
 
   if (!summary[key][id]) {
@@ -652,7 +658,8 @@ const addReversalAdjustments = (summary, transaction) => {
       const amount = -Math.abs(Number(row?.amount || 0));
       if (amount >= 0) return;
       const baseName = row.name || fallbackName;
-      const id = `${row.id || baseName}__reversal`;
+      const isCategoryId = row.id === 'promo_expense' || row.id === 'voucher_payment' || row.id === 'sales_discount';
+      const id = `${(isCategoryId ? baseName : row.id) || baseName}__reversal`;
       if (!summary[key][id]) {
         summary[key][id] = {
           id,

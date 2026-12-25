@@ -20,6 +20,16 @@ const getItemLineTotal = (item = {}) => {
   return num(item.unitPrice) * Math.max(num(item.quantity), 0);
 };
 
+// 単品割引の前の明細額(税込)。totalPrice は単品割引後なので、売り場別の「値引き前」と
+// 値引き後の割り振りにはこちらを使う(単品の販促費を足し戻した額＝売上合計と同じ考え方になる)。
+const getItemGrossLineTotal = (item = {}) => {
+  const original = item.originalLineTotal;
+  if (original !== undefined && original !== null && Number.isFinite(Number(original))) {
+    return Number(original);
+  }
+  return getItemLineTotal(item);
+};
+
 // アイテム→{ areaId, areaName, groupId, groupName } を返す解決関数を生成する。
 export const buildItemSalesAreaResolver = ({
   salesAreas = [],
@@ -209,7 +219,7 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
 
     // 値引き後(net): 会計全体の売上値引(LINE ポイント・クーポン等)を明細の値段の比率で按分する。
     // 売上合計と同じく販促費(settlementAdjustmentTotal)は売上に含めたまま。
-    const itemSum = items.reduce((sum, item) => sum + getItemLineTotal(item), 0);
+    const itemSum = items.reduce((sum, item) => sum + getItemGrossLineTotal(item), 0);
     const netSales = num(transaction?.totalAmount) + num(transaction?.settlementAdjustmentTotal);
     const netRatio = itemSum !== 0 ? netSales / itemSum : 1;
 
@@ -222,7 +232,7 @@ export const buildSalesAreaSales = (transactions = [], resolveItemSalesArea) => 
       const areaKey = resolved.areaId || resolved.areaName || '';
       if (!buckets.has(areaKey)) buckets.set(areaKey, { resolved, net: 0, entries: [] });
       const bucket = buckets.get(areaKey);
-      const amount = getItemLineTotal(item);
+      const amount = getItemGrossLineTotal(item);
       bucket.net += amount * netRatio;
       bucket.entries.push({ item, resolved, amount, net: amount * netRatio });
     });
