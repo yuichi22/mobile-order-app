@@ -35,6 +35,7 @@ import { getAvailableRegisters, getActiveRegisterContext, getDepartmentById, get
 import { buildItemDepartmentResolver, splitTransactionsByDepartment } from '../Analytics/utils/departmentAttribution';
 import { buildItemSalesAreaResolver, buildSalesAreaSales, sumUnassignedPromoExpense } from '../Analytics/utils/salesAreaSales';
 import { DatePanel } from '../../../shared/components/akuto/DateField';
+import CustomRangePicker from '../Analytics/components/CustomRangePicker';
 
 const toDateInputValue = (date) => {
   const target = new Date(date || new Date());
@@ -66,6 +67,21 @@ const createDateFromInputValue = (value) => {
 };
 
 const AMOUNT_DISPLAY_STORAGE_KEY = 'dailyClosingAmountDisplayMode';
+
+// 期間集計の既定: 対象日を含む直前7日間。
+const buildDefaultRange = (baseDate) => {
+  const end = new Date(baseDate || new Date());
+  end.setHours(0, 0, 0, 0);
+  const start = new Date(end);
+  start.setDate(start.getDate() - 6);
+  return { start, end };
+};
+
+const formatRangeDateLabel = (date) => {
+  const target = new Date(date);
+  const week = ['日', '月', '火', '水', '木', '金', '土'][target.getDay()];
+  return `${toDateInputValue(target)}（${week}）`;
+};
 
 const getInitialAmountDisplayMode = () => {
   try {
@@ -126,6 +142,12 @@ const DailyClosingPanel = ({ storeId, targetDate, setTargetDate }) => {
   const [productSalesAreas, setProductSalesAreas] = useState([]);
 
   const [datePickerOpen, setDatePickerOpen] = useState(false);
+  // 'day'=1日の日計（締めあり）/ 'range'=任意の期間の集計（見るだけ・締めはしない）。
+  const [viewMode, setViewMode] = useState('day');
+  // 選択中の期間（終了日を選ぶ途中は end=null）と、集計に使っている確定済みの期間。
+  const [rangeDraft, setRangeDraft] = useState(() => buildDefaultRange(targetDate));
+  const [appliedRange, setAppliedRange] = useState(() => buildDefaultRange(targetDate));
+  const isRangeMode = viewMode === 'range';
   const { settings } = useStoreSettings(storeId);
 
   // 釣り銭準備金はレジ単位で読み込む(activeRegister 定義後の effect で実行)。
@@ -159,8 +181,33 @@ const DailyClosingPanel = ({ storeId, targetDate, setTargetDate }) => {
 
   const { transactions, loading } = useDailyTransactions({
     storeId,
-    targetDate
+    targetDate: isRangeMode ? appliedRange.start : targetDate,
+    endDate: isRangeMode ? appliedRange.end : null
   });
+
+  const switchViewMode = (nextMode) => {
+    if (nextMode === viewMode) return;
+    if (nextMode === 'range') {
+      // 期間に切り替えたら、表示中の日を終わりにした7日間から始める。
+      const nextRange = buildDefaultRange(targetDate);
+      setRangeDraft(nextRange);
+      setAppliedRange(nextRange);
+    }
+    setViewMode(nextMode);
+  };
+
+  const handleRangeChange = (start, end) => {
+    const nextStart = start ? new Date(start) : null;
+    const nextEnd = end ? new Date(end) : null;
+    if (nextStart) nextStart.setHours(0, 0, 0, 0);
+    if (nextEnd) nextEnd.setHours(0, 0, 0, 0);
+    setRangeDraft({ start: nextStart, end: nextEnd });
+    // 開始・終了がそろったときだけ読み直す（終了日を選ぶ途中では前の期間のまま）。
+    if (nextStart && nextEnd) setAppliedRange({ start: nextStart, end: nextEnd });
+  };
+
+  const rangeLabel = `${formatRangeDateLabel(appliedRange.start)}〜${formatRangeDateLabel(appliedRange.end)}`;
+  const rangeDayCount = Math.round((appliedRange.end - appliedRange.start) / 86400000) + 1;
 
 
   const registerOptions = useMemo(() => {
@@ -532,9 +579,11 @@ const DailyClosingPanel = ({ storeId, targetDate, setTargetDate }) => {
   // 最上部インジケーター: 選択中レジの売上合計＋支払/区分別内訳と締め差額。
   // 実査差額があるのは現金/カード/QRのみ。値引き/販促費/売掛は金額のみ表示。
   // difference が null = 実査なし（その項目は「—」表示）。0=差額なし、それ以外=差額あり。
-  const selectedCashCheck = selectedRegisterClosing?.cashCheck || null;
-  const selectedExternalCheck = selectedRegisterClosing?.externalPaymentCheck || null;
-  const selectedCouponCheck = selectedRegisterClosing?.couponCheck || null;
+  // 期間集計では締めの実査が無いので、差額は出さない。
+  const viewRegisterClosing = isRangeMode ? null : selectedRegisterClosing;
+  const selectedCashCheck = viewRegisterClosing?.cashCheck || null;
+  const selectedExternalCheck = viewRegisterClosing?.externalPaymentCheck || null;
+  const selectedCouponCheck = viewRegisterClosing?.couponCheck || null;
   const cashDifference = selectedCashCheck ? Number(selectedCashCheck.difference || 0) : null;
   const cardDifference = selectedExternalCheck ? Number(selectedExternalCheck.cardDifference || 0) : null;
   const qrDifference = selectedExternalCheck ? Number(selectedExternalCheck.qrDifference || 0) : null;
@@ -570,7 +619,7 @@ const DailyClosingPanel = ({ storeId, targetDate, setTargetDate }) => {
   // 印刷は「選択中レジ」の締め内容を出力する（サマリ・各内訳・金種/カード/QR/クーポン実績）。
   const handlePrint = () => {
     printDailyClosingReceipt({
-      dateKey,
+      dateKey: isRangeMode ? `${toDateInputValue(appliedRange.start)}〜${toDateInputValue(appliedRange.end)}` : dateKey,
       summary: registerSummary,
       paymentMethodList: Array.isArray(registerSummary?.paymentMethodList) ? registerSummary.paymentMethodList : [],
       taxBreakdownList: Array.isArray(registerSummary?.taxBreakdownList) ? registerSummary.taxBreakdownList : [],
@@ -580,7 +629,8 @@ const DailyClosingPanel = ({ storeId, targetDate, setTargetDate }) => {
       timeSlotList: Array.isArray(registerSummary?.timeSlotList) ? registerSummary.timeSlotList : [],
       categoryList: Array.isArray(registerSummary?.categoryList) ? registerSummary.categoryList : [],
       departmentList: Array.isArray(registerSummary?.departmentList) ? registerSummary.departmentList : [],
-      closedDailyData: selectedRegisterClosing,
+      // 期間集計には締めの実査（金種・差額）が無いので載せない。
+      closedDailyData: isRangeMode ? null : selectedRegisterClosing,
       registerName: selectedRegister?.name || '',
       settings
     });
@@ -614,6 +664,8 @@ const openRegisterDetail = (register) => {
   // 売上0のレジでも締め状況を記録できるよう、件数では無効化しない。
   if (!storeId || isClosing || loading) return;
   if (register?.id) setSelectedRegisterId(register.id);
+  // 期間集計ではレジを切り替えるだけ（締めは1日の日計で行う）。
+  if (isRangeMode) return;
   setIsCheckModalOpen(true);
 };
 
@@ -746,7 +798,38 @@ const handleCloseDay = async (closingCheck = {}) => {
     <div className="mt-2 rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
 
         {/* 日付（対象日）。レジ集計・締め・部門集計すべてに適用されるため、枠外・上に独立表示。 */}
-        <div className="mb-4 flex items-center justify-end gap-2">
+        <div className="mb-4 flex flex-wrap items-center justify-end gap-2">
+          {/* 1日の日計 / 任意の期間の集計 の切り替え（丸ボタン、選択中=スチールブルー） */}
+          <div className="mr-auto flex items-center gap-2" role="group" aria-label="集計の単位">
+            {[
+              { key: 'day', label: '1日' },
+              { key: 'range', label: '期間' }
+            ].map((option) => (
+              <button
+                key={option.key}
+                type="button"
+                onClick={() => switchViewMode(option.key)}
+                aria-pressed={viewMode === option.key}
+                className={`h-11 rounded-full px-5 text-sm font-black shadow-sm transition-colors ${
+                  viewMode === option.key
+                    ? 'bg-ui text-white'
+                    : 'bg-white text-gray-600 ring-1 ring-gray-100 hover:bg-ui-50 hover:text-ui'
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+
+          {isRangeMode ? (
+            <CustomRangePicker
+              startDate={rangeDraft.start}
+              endDate={rangeDraft.end}
+              onChange={handleRangeChange}
+              isWeekMode={false}
+            />
+          ) : (
+          <>
           <button
             type="button"
             onClick={() => shiftDailyClosingDate(-1)}
@@ -803,13 +886,25 @@ const handleCloseDay = async (closingCheck = {}) => {
           >
             今日
           </button>
+          </>
+          )}
         </div>
+
+        {isRangeMode && (
+          <div className="mb-4 rounded-2xl bg-gray-50 px-4 py-3 text-sm font-bold text-gray-500">
+            <span className="font-black text-gray-900 tabular-nums">{rangeLabel}</span>
+            <span className="ml-2 tabular-nums">{rangeDayCount}日間</span>
+            <span className="ml-2">の集計です。締め処理と差額の確認は「1日」で行います。</span>
+          </div>
+        )}
 
         {/* レジ単位ブロック: 対象レジ(テキスト) + このレジの売上 + 締めボタン を同じ枠に。
             枠色: 未締め=オレンジ / 締め済み差額なし=薄緑 / 締め済み差額あり=薄赤。 */}
         <div
           className={`flex flex-col gap-3 rounded-2xl border p-4 ${
-            !isSelectedClosed
+            isRangeMode
+              ? 'border-gray-100 bg-gray-50/60'
+              : !isSelectedClosed
               ? 'border-ui-100 bg-ui-50/40'
               : hasAnyRegisterDifference
                 ? 'border-red-200 bg-red-50/50'
@@ -829,12 +924,12 @@ const handleCloseDay = async (closingCheck = {}) => {
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <div className="mr-1 flex items-center gap-2">
               <div className="flex flex-col leading-tight">
-                <span className="text-[10px] font-black text-gray-500">このレジの売上</span>
+                <span className="text-[10px] font-black text-gray-500">{isRangeMode ? 'このレジの期間の売上' : 'このレジの売上'}</span>
                 <span className="text-lg font-black text-gray-900">
                   {formatCurrency(registerSalesTotal)}
                 </span>
               </div>
-              {!isSelectedClosed ? (
+              {isRangeMode ? null : !isSelectedClosed ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-gray-200 px-2.5 py-1 text-[11px] font-black text-gray-500">
                   <LockKeyhole size={12} />
                   未締め
@@ -882,7 +977,7 @@ const handleCloseDay = async (closingCheck = {}) => {
                     <span className="inline-flex items-center rounded-md bg-gray-100 px-1 py-0.5 text-gray-900">
                       <CheckCircle2 size={13} />
                     </span>
-                  ) : (
+                  ) : isRangeMode ? null : (
                     <span className="text-[10px] font-black text-gray-300">—</span>
                   )}
                 </div>
@@ -912,7 +1007,9 @@ const handleCloseDay = async (closingCheck = {}) => {
 
 
           {/* 会計の外でドロワーを開けた記録（手動・現金返金）。店長以上だけ見える。 */}
-          <DailyCashDrawerLogs storeId={storeId} dateKey={dateKey} reloadKey={closingReloadKey} />
+          {!isRangeMode && (
+            <DailyCashDrawerLogs storeId={storeId} dateKey={dateKey} reloadKey={closingReloadKey} />
+          )}
 
           {/* 締めボタン列（枠内下部・区切り線で分離）。並び: 他のレジ → 該当レジ → 印刷。 */}
           {isOwnDepartmentView && (
@@ -929,11 +1026,13 @@ const handleCloseDay = async (closingCheck = {}) => {
                     onClick={() => openRegisterDetail(register)}
                     disabled={loading || isClosing}
                     className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-black shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                      registerButtonColorClass({ closed, hasDifference, isSelf: false })
+                      isRangeMode
+                        ? registerButtonColorClass({ closed: false, hasDifference: false, isSelf: isSelected })
+                        : registerButtonColorClass({ closed, hasDifference, isSelf: false })
                     } ${isSelected ? 'ring-2 ring-offset-1 ring-gray-900' : ''}`}
                   >
-                    {closed ? <CheckCircle2 size={14} /> : <LockKeyhole size={14} />}
-                    {register.name}{closed ? '締め済み' : '未締め'}
+                    {isRangeMode ? null : closed ? <CheckCircle2 size={14} /> : <LockKeyhole size={14} />}
+                    {register.name}{isRangeMode ? '' : closed ? '締め済み' : '未締め'}
                   </button>
                 );
               })}
@@ -944,25 +1043,27 @@ const handleCloseDay = async (closingCheck = {}) => {
                 onClick={() => openRegisterDetail(activeRegister)}
                 disabled={loading || isClosing || isLoadingClosedDaily}
                 className={`inline-flex h-11 items-center justify-center gap-2 rounded-xl px-5 text-sm font-black shadow-sm transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                  registerButtonColorClass({
+                  isRangeMode
+                    ? registerButtonColorClass({ closed: false, hasDifference: false, isSelf: isSelectedOwnRegister })
+                    : registerButtonColorClass({
                     closed: isOwnClosed,
                     hasDifference: Boolean(activeRegister?.id && registerDiffMap[activeRegister.id]),
                     isSelf: true
                   })
                 } ${isSelectedOwnRegister ? 'ring-2 ring-offset-1 ring-gray-900' : ''}`}
               >
-                {isClosing || isLoadingClosedDaily ? (
+                {isRangeMode ? null : isClosing || isLoadingClosedDaily ? (
                   <Loader2 size={16} className="animate-spin" />
                 ) : isOwnClosed ? (
                   <CheckCircle2 size={16} />
                 ) : (
                   <LockKeyhole size={16} />
                 )}
-                {activeRegister?.name || 'レジ'}{isOwnClosed ? '締め処理済み・修正' : '締め処理'}
+                {activeRegister?.name || 'レジ'}{isRangeMode ? '' : isOwnClosed ? '締め処理済み・修正' : '締め処理'}
               </button>
 
               {/* 印刷（選択中レジが締め済みのとき） */}
-              {isSelectedClosed && (
+              {(isSelectedClosed || isRangeMode) && (
                 <button
                   type="button"
                   onClick={handlePrint}
