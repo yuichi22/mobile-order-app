@@ -61,7 +61,8 @@ const DailyCashDrawerLogs = ({ storeId, dateKey, reloadKey = 0 }) => {
       {logs.length === 0 ? (
         <p className="text-[11px] font-bold text-gray-400">この日はありません。</p>
       ) : (
-        <ul className="divide-y divide-gray-100">
+        // 件数が多い日に日計が縦に伸びないよう、10行ほどの高さでこの枠の中だけスクロールする。
+        <ul className="max-h-[15.5rem] divide-y divide-gray-100 overflow-y-auto overscroll-contain pr-1">
           {logs.map((log) => {
             const typeLabel = CASH_DRAWER_LOG_TYPE_LABELS[log.type] || log.type || '手動';
             const reasonLabel = log.reasonLabel || log.reason || '';
