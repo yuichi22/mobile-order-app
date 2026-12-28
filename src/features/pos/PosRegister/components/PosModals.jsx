@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Calculator, Check, ChevronLeft, ChevronRight, HandCoins, Keyboard, LogOut, Minus, Percent, Plus, X } from 'lucide-react';
 import { LINE_POINT_ITEM_ID, buildLinePointItem, resolveLinePointSettings } from '../../../../shared/constants/linePoints';
+import { findCouponItem } from '../../../../shared/utils/crmCoupon';
 
 const getAccountingCategoryLabel = (category) => {
   if (category === 'promo_expense') return '販促費';
@@ -158,6 +159,8 @@ export const PosModals = ({
   // 黙ってポイントが消えると事故になるので、%選択中はポイント利用を止める。
   const crmPointBlockedByPercent = !!selectedRegisteredPercent;
 
+  // 読み込み済みのクーポン(LINE 配信・バーコードで入る)。割引を選び直しても外さない
+  const appliedCouponItem = findCouponItem(selectedDiscount);
   const buildCrmPointItem = (points) => buildLinePointItem(points, crmYenPerPoint, linePointSettings);
 
   const applyCrmPoints = (points) => {
@@ -169,7 +172,8 @@ export const PosModals = ({
     const item = buildCrmPointItem(usePoints);
     setCrmPointsToUse?.(usePoints);
     setPointInput('');
-    commitCombinedAmountDiscounts([...pendingAmountDiscounts, item]);
+    // 読み込み済みのクーポン(LINE 配信)は残す
+    commitCombinedAmountDiscounts([...pendingAmountDiscounts, item, appliedCouponItem].filter(Boolean));
   };
 
   const clearCrmPoints = () => {
@@ -231,7 +235,8 @@ export const PosModals = ({
 
     // 適用中のポイントは金額クーポンと併用できるので明細に残す。
     const pointItem = buildCrmPointItem(Math.min(Number(crmPointsToUse) || 0, crmPointMax));
-    commitCombinedAmountDiscounts([...buildSelectedAmountDiscounts(), pointItem].filter(Boolean));
+    // 読み込み済みのクーポン(LINE 配信)も明細に残す
+    commitCombinedAmountDiscounts([...buildSelectedAmountDiscounts(), pointItem, appliedCouponItem].filter(Boolean));
   };
 
   const isAllItemsCancelledAbort = abortReason === 'all_items_cancelled';

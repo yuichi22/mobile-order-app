@@ -159,6 +159,8 @@ export const buildRecheckoutDiscount = (appliedDiscount, { pointsItem = null } =
   sourceItems.forEach((item) => {
     if (!item) return;
     if (item.id === LINE_POINT_ITEM_ID) return; // ポイントは pointsItem で戻す(残高を読み直してから)
+    // クーポン(LINE 配信)は取消で使える状態に戻るので、打ち直しではバーコードを読み直す(1回限りを守るため)
+    if (item.id === 'crm_coupon') { skippedNames.push('クーポン'); return; }
     if (item.accountingCategory === 'voucher_payment' || item.type === 'full_credit') {
       skippedNames.push(String(item.name || '金券/売掛').replace(/\s*[×✕ｘxX]\s*\d+\s*枚\s*$/, '').trim() || '金券/売掛');
       return;

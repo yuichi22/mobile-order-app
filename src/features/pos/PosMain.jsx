@@ -43,6 +43,10 @@ import UncodedSaleModal from './components/UncodedSaleModal';
 import PosFavoritesModal from './components/PosFavoritesModal';
 import CashDrawerButton from './components/CashDrawerButton';
 import EventDepositButton from './components/EventDepositButton';
+import {
+  isCouponScanCode, computeCouponDiscount, couponReasonMessage, buildCouponDiscountItem,
+  mergeCouponIntoDiscount, removeCouponFromDiscount, findCouponItem, couponTransactionField
+} from '../../shared/utils/crmCoupon';
 import { PosModals } from './PosRegister/components/PosModals';
 import { computePaymentSplit, getSplitActionLabel, getSplitMethodLabel } from './utils/paymentSplit';
 import { buildRegisterTakeoutKitchenOrder } from './utils/registerTakeoutKitchenOrder';
@@ -479,11 +483,18 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
     pointsToUse: crmPointsToUse,
     setPointsToUse: setCrmPointsToUse,
     maxUsablePoints: crmMaxUsablePoints,
-    redeemPoints: crmRedeemPoints
+    redeemPoints: crmRedeemPoints,
+    lookupCoupon: crmLookupCoupon,
+    redeemCoupon: crmRedeemCoupon
   } = crm || fallbackCrm;
 
   // 照会・解除はレジのトーストで知らせる(バーは常時表示、トーストは操作の確認用)。
   const lookupCrmMemberByCode = async (rawCode, options) => {
+    // 会員番号欄にクーポンの番号(CP+12桁)を入れた・読んだときはクーポンとして扱う
+    if (isCouponScanCode(rawCode)) {
+      await applyTakeoutCoupon(rawCode);
+      return null;
+    }
     const found = await lookupCrmMember(rawCode, options);
     if (found) {
       setPosMessage(`会員を読み込みました（利用可能 ${Number(found.pointBalance || 0).toLocaleString()}pt）`, 'success');
@@ -976,6 +987,60 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
     const yenPerPoint = Math.max(Number(crmMember.redeem?.yenPerPoint) || 1, 1);
     return Math.max(0, Math.min(Math.floor(creditedYen / yenPerPoint), Math.floor(Number(crmPointsToUse) || 0)));
   }, [crmMember, crmPointsToUse, takeoutSelectedDiscount, takeoutSubtotalAfterLine]);
+
+  // ── クーポン(LINE 配信・2026-12-29) ──
+  // 読むと Core に照会し、対象の明細(単品割引の後の税込額)から割引額を決めて販促費の明細を1行足す。
+  // カートが変わったら割引額を決め直す(対象が無くなったら外す)。使用済みは会計確定の直前に送る。
+  const takeoutCouponLines = useMemo(() => (
+    takeoutCartLineFigures.map(({ item, figures }) => ({ line: item, amount: Number(figures.includedNet || 0) }))
+  ), [takeoutCartLineFigures]);
+  const takeoutCouponItem = findCouponItem(takeoutSelectedDiscount);
+  const applyTakeoutCoupon = async (rawCode) => {
+    if (takeoutCart.length === 0) {
+      setPosMessage('先に商品を入れてから、クーポンを読み込んでください。', 'error');
+      return false;
+    }
+    const res = await crmLookupCoupon(rawCode);
+    if (!res?.ok) {
+      setPosMessage(res?.message || 'このクーポンは使えません。', 'error');
+      return false;
+    }
+    const { discountYen, reason } = computeCouponDiscount(res.coupon, takeoutCouponLines);
+    if (discountYen <= 0) {
+      setPosMessage(couponReasonMessage(reason, res.coupon), 'error');
+      return false;
+    }
+    const merged = mergeCouponIntoDiscount(
+      { discountType: takeoutDiscountType, discountValue: takeoutDiscountValue, selected: takeoutSelectedDiscount },
+      buildCouponDiscountItem({ code: res.code, coupon: res.coupon, personId: res.personId }, discountYen)
+    );
+    if (!merged.ok) {
+      setPosMessage(couponReasonMessage(merged.reason, res.coupon), 'error');
+      return false;
+    }
+    setTakeoutDiscountType(merged.next.type);
+    setTakeoutDiscountValue(merged.next.value);
+    setTakeoutSelectedDiscount(merged.next.selected);
+    setPosMessage(`クーポン「${res.coupon?.name || ''}」で ¥${discountYen.toLocaleString()} 引きました。`, 'success');
+    // ポイントも付くように、クーポンの持ち主を会員として読み込む(まだ誰も読み込んでいないときだけ)
+    if (!crmMember?.personId && res.personId) lookupCrmMemberByPersonId(res.personId).catch(() => {});
+    return true;
+  };
+  useEffect(() => {
+    if (!takeoutCouponItem?.coupon) return;
+    const { discountYen, reason } = computeCouponDiscount(takeoutCouponItem.coupon, takeoutCouponLines);
+    if (discountYen === Number(takeoutCouponItem.amount || 0)) return;
+    const state = { discountType: takeoutDiscountType, discountValue: takeoutDiscountValue, selected: takeoutSelectedDiscount };
+    const next = discountYen > 0
+      ? mergeCouponIntoDiscount(state, buildCouponDiscountItem({ code: takeoutCouponItem.couponCode, coupon: takeoutCouponItem.coupon, personId: takeoutCouponItem.couponPersonId }, discountYen), { replace: true }).next
+      : removeCouponFromDiscount(state);
+    if (!next) return;
+    setTakeoutDiscountType(next.type);
+    setTakeoutDiscountValue(next.value);
+    setTakeoutSelectedDiscount(next.selected);
+    if (discountYen <= 0 && takeoutCart.length > 0) setPosMessage(`${couponReasonMessage(reason, takeoutCouponItem.coupon)} クーポンを外しました。`, 'error');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [takeoutCouponLines]);
 
   // お釣りON金券(voucher_payment×定型金額×allowsChange)の額面が支払残額を超えた分を現金お釣りで返す。
   // お釣りはON金券の額面合計が上限(OFF金券・クーポン由来の超過は従来どおり切り捨て)。
@@ -2120,6 +2185,8 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
             ? { personId: crmMember.personId, crmSource: 'member_code' }
             : {}),
           ...(crmPointsRedeemable > 0 ? { crmPointsRedeemed: crmPointsRedeemable, crmPointsRedeemedYen: crmPointsRedeemable * Math.max(Number(crmMember?.redeem?.yenPerPoint) || 1, 1) } : {}),
+          // クーポン(LINE 配信)。取消で戻すときにコードを使う
+          ...couponTransactionField(takeoutCouponItem),
 
           // 「取消してカートに戻す」からの打ち直し。元の(取消済み)会計のID。
           ...(recheckoutSource?.transactionIds?.length ? { recheckoutOf: recheckoutSource.transactionIds } : {})
@@ -2173,6 +2240,19 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
         //   別バッチ(下部 movementBatch)で fire-and-forget に記録する(2026-08-14の会計失敗事故対策)。
       });
 
+      // クーポンの使用済み(LINE 配信)。⚠ポイントより先に送る(ポイントが失敗したら戻せるように)。
+      // 失敗したら会計を中断する(使用済み・期限切れ・別の端末で先に使われた等)。
+      const couponForTx = takeoutCouponItem?.couponCode && Number(takeoutCouponItem.amount) > 0 ? takeoutCouponItem : null;
+      if (couponForTx) {
+        try {
+          await crmRedeemCoupon({ code: couponForTx.couponCode, txId: transactionRef.id, discountYen: Number(couponForTx.amount) || 0 });
+        } catch (couponError) {
+          console.error('クーポン利用エラー:', couponError);
+          setPosMessage(`クーポンを使えませんでした。${couponError?.message || ''}`, 'error');
+          return; // 会計は確定しない
+        }
+      }
+
       // ポイント利用の確定。⚠必ず batch.commit() の直前(カード決済と同じスロット)。
       // ここで失敗したら会計を中断する。売上だけ確定してポイントが引かれない状態を作らない。
       if (crmMember?.personId && crmPointsRedeemable > 0) {
@@ -2185,12 +2265,19 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
         } catch (redeemError) {
           // 残高不足・単位違反などは理由が分からないと直せないのでそのまま出す。
           console.error('ポイント利用エラー:', redeemError);
+          if (couponForTx) crmRedeemCoupon({ code: couponForTx.couponCode, txId: transactionRef.id, refund: true }).catch(() => {});
           setPosMessage(`ポイントを利用できませんでした。${redeemError?.message || ''}`, 'error');
           return; // 会計は確定しない(伝票は未commitなので売上は立たない)
         }
       }
 
-      await batch.commit();
+      try {
+        await batch.commit();
+      } catch (commitError) {
+        // 伝票が残らなかったのでクーポンを使える状態に戻す(ポイントは従来どおり)
+        if (couponForTx) crmRedeemCoupon({ code: couponForTx.couponCode, txId: transactionRef.id, refund: true }).catch(() => {});
+        throw commitError;
+      }
 
       // レジ(ORDER)のテイクアウトをキッチンディスプレイの注文カードに出す。
       // ⚠ 会計バッチには入れない。キッチン側の書き込みが失敗しても会計は成立させる
@@ -2518,6 +2605,12 @@ export const PosMain = ({ activeSessions, onScanSession, onSelectSession, storeI
   const processScannedValue = (raw) => {
     const normalizedInput = normalizeScannedCode(raw).trim();
     if (!normalizedInput) return;
+
+    // クーポン(CP+12桁・LINE 配信)は割引として読み込む。
+    if (isCouponScanCode(normalizedInput)) {
+      applyTakeoutCoupon(normalizedInput);
+      return;
+    }
 
     // 会員バーコード(MB+12桁)は商品ではなく会員照会へ回す。
     if (/^MB\d{10,13}$/i.test(normalizedInput)) {

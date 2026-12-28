@@ -29,6 +29,10 @@ import { buildRegisterAddOrders, getRegisterTaxClass } from '../utils/registerAd
 import { PosModals } from './components/PosModals';
 import { computePaymentSplit, getSplitMethodLabel } from '../utils/paymentSplit';
 import { useTerminalCardPayment } from '../terminal/useTerminalCardPayment';
+import {
+  isCouponScanCode, computeCouponDiscount, couponReasonMessage, buildCouponDiscountItem,
+  mergeCouponIntoDiscount, removeCouponFromDiscount, findCouponItem, couponTransactionField
+} from '../../../shared/utils/crmCoupon';
 import { useCrmMember, CRM_MEMBER_SCAN_PATTERN } from '../hooks/useCrmMember';
 import TerminalPaymentModal from '../terminal/TerminalPaymentModal';
 import { appConfirm } from '../../../shared/components/feedback/AppConfirmDialog';
@@ -169,8 +173,17 @@ export const PosRegister = ({ sessionId, onBack, onComplete, onPaymentResult, on
     setPointsToUse: setCrmPointsToUse,
     maxUsablePoints: crmMaxUsablePoints,
     redeemPoints: crmRedeemPoints,
-    recheckMember: recheckCrmMember
+    recheckMember: recheckCrmMember,
+    lookupCoupon: crmLookupCoupon,
+    redeemCoupon: crmRedeemCoupon
   } = crm || fallbackCrm;
+  // クーポン(LINE 配信)を読んだ結果の一言。下の applyRegisterCoupon が使う(スキャナの effect からは ref 経由)
+  const [couponNotice, setCouponNotice] = useState(null);
+  const applyCouponRef = useRef(null);
+  const lookupMemberOrCoupon = (raw) => {
+    if (isCouponScanCode(raw)) { applyCouponRef.current?.(raw); return null; }
+    return lookupCrmMemberByCode(raw);
+  };
   clearCrmMemberRef.current = clearCrmMember;
 
   // 会員検索（ポイントカードのご案内で、固定電話のお客様に携帯番号をお伺いする画面）。
@@ -201,6 +214,11 @@ export const PosRegister = ({ sessionId, onBack, onComplete, onPaymentResult, on
           event.preventDefault();
           event.stopPropagation();
           lookupCrmMemberByCode(buffer);
+        } else if (isFast && isCouponScanCode(buffer)) {
+          // クーポン(CP+12桁・LINE 配信)
+          event.preventDefault();
+          event.stopPropagation();
+          applyCouponRef.current?.(buffer);
         }
         return;
       }
@@ -208,9 +226,9 @@ export const PosRegister = ({ sessionId, onBack, onComplete, onPaymentResult, on
       if (event.key.length !== 1) return;
 
       const candidate = (isFast ? state.buffer : '') + event.key;
-      // "M" / "MB" / "MB123..." だけを会員コードの途中とみなす。
-      if (!/^M$|^MB$|^MB\d{1,13}$/i.test(candidate)) {
-        state.buffer = /^m$/i.test(event.key) ? event.key : '';
+      // "M" / "MB" / "MB123..." だけを会員コードの途中とみなす(クーポンの "C" / "CP" / "CP123..." も)。
+      if (!/^M$|^MB$|^MB\d{1,13}$|^C$|^CP$|^CP\d{1,12}$/i.test(candidate)) {
+        state.buffer = /^[mc]$/i.test(event.key) ? event.key : '';
         state.lastAt = now;
         return;
       }
@@ -1113,6 +1131,64 @@ export const PosRegister = ({ sessionId, onBack, onComplete, onPaymentResult, on
   //   実際に充当できる額を上回りうる。会計計算は超過分を切り捨てる(支払額は0止まり)ので、
   //   そのままだと充当されていない分まで顧客のポイントを引いてしまう。
   //   実際に値引きとして載った額まで丸めてから Core に送る。
+  // ── クーポン(LINE 配信・2026-12-29) ──
+  // 読むと Core に照会し、対象の明細から割引額を決めて販促費の明細を1行足す。明細が変わったら決め直す。
+  const registerCouponLines = useMemo(() => (
+    (consolidatedItems || []).map((item) => ({ line: item, amount: Number(item.totalPrice || 0) }))
+  ), [consolidatedItems]);
+  const registerCouponItem = findCouponItem(selectedDiscount);
+  const applyRegisterCoupon = async (rawCode) => {
+    if (!registerCouponLines.length) {
+      setCouponNotice({ text: '会計する商品がありません。', type: 'error' });
+      return false;
+    }
+    const res = await crmLookupCoupon(rawCode);
+    if (!res?.ok) {
+      setCouponNotice({ text: res?.message || 'このクーポンは使えません。', type: 'error' });
+      return false;
+    }
+    const { discountYen, reason } = computeCouponDiscount(res.coupon, registerCouponLines);
+    if (discountYen <= 0) {
+      setCouponNotice({ text: couponReasonMessage(reason, res.coupon), type: 'error' });
+      return false;
+    }
+    const merged = mergeCouponIntoDiscount(
+      { discountType, discountValue, selected: selectedDiscount },
+      buildCouponDiscountItem({ code: res.code, coupon: res.coupon, personId: res.personId }, discountYen)
+    );
+    if (!merged.ok) {
+      setCouponNotice({ text: couponReasonMessage(merged.reason, res.coupon), type: 'error' });
+      return false;
+    }
+    setDiscountType(merged.next.type);
+    setDiscountValue(merged.next.value);
+    setSelectedDiscount(merged.next.selected);
+    setCouponNotice({ text: `クーポン「${res.coupon?.name || ''}」で ¥${discountYen.toLocaleString()} 引きました。`, type: 'success' });
+    if (!crmMember?.personId && res.personId) lookupCrmMemberByPersonId(res.personId).catch(() => {});
+    return true;
+  };
+  applyCouponRef.current = applyRegisterCoupon;
+  useEffect(() => {
+    if (!registerCouponItem?.coupon) return;
+    const { discountYen, reason } = computeCouponDiscount(registerCouponItem.coupon, registerCouponLines);
+    if (discountYen === Number(registerCouponItem.amount || 0)) return;
+    const state = { discountType, discountValue, selected: selectedDiscount };
+    const next = discountYen > 0
+      ? mergeCouponIntoDiscount(state, buildCouponDiscountItem({ code: registerCouponItem.couponCode, coupon: registerCouponItem.coupon, personId: registerCouponItem.couponPersonId }, discountYen), { replace: true }).next
+      : removeCouponFromDiscount(state);
+    if (!next) return;
+    setDiscountType(next.type);
+    setDiscountValue(next.value);
+    setSelectedDiscount(next.selected);
+    if (discountYen <= 0 && registerCouponLines.length) setCouponNotice({ text: `${couponReasonMessage(reason, registerCouponItem.coupon)} クーポンを外しました。`, type: 'error' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registerCouponLines]);
+  // クーポンが外れたら一言も消す(会計後・割引のリセット)
+  useEffect(() => {
+    if (!registerCouponItem && couponNotice?.type === 'success') setCouponNotice(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registerCouponItem]);
+
   const crmPointsRedeemable = useMemo(() => {
     if (!crmMember?.personId || Number(crmPointsToUse) <= 0) return 0;
     const items = Array.isArray(selectedDiscount?.items) ? selectedDiscount.items : [];
@@ -2371,6 +2447,8 @@ export const PosRegister = ({ sessionId, onBack, onComplete, onPaymentResult, on
         // 会員(ポイント)。personId が乗った伝票だけ Core の付与トリガーが拾う。
         ...(crmMember?.personId ? { personId: crmMember.personId, crmSource: 'member_code' } : {}),
         ...(crmPointsRedeemable > 0 ? { crmPointsRedeemed: crmPointsRedeemable, crmPointsRedeemedYen: crmPointsRedeemable * Math.max(Number(crmMember?.redeem?.yenPerPoint) || 1, 1) } : {}),
+        // クーポン(LINE 配信)。取消で戻すときにコードを使う
+        ...couponTransactionField(registerCouponItem),
 
         isPaid: true
       });
@@ -2430,6 +2508,18 @@ export const PosRegister = ({ sessionId, onBack, onComplete, onPaymentResult, on
         }
       };
 
+      // クーポンの使用済み(LINE 配信)。⚠ポイントより先に送る(ポイントが失敗したら戻せるように)。
+      const couponForTx = registerCouponItem?.couponCode && Number(registerCouponItem.amount) > 0 ? registerCouponItem : null;
+      if (couponForTx) {
+        try {
+          await crmRedeemCoupon({ code: couponForTx.couponCode, txId: transactionRef.id, discountYen: Number(couponForTx.amount) || 0 });
+        } catch (couponError) {
+          console.error('クーポン利用エラー:', couponError);
+          alert(`クーポンを使えませんでした。\n${couponError?.message || ''}`);
+          return; // 会計は確定しない
+        }
+      }
+
       // ポイント利用の確定。⚠必ず batch.commit() の直前(カード決済と同じスロット)。
       // ここで失敗したら会計を中断する。売上だけ確定してポイントが引かれない状態を作らない。
       if (crmMember?.personId && crmPointsRedeemable > 0) {
@@ -2442,12 +2532,18 @@ export const PosRegister = ({ sessionId, onBack, onComplete, onPaymentResult, on
         } catch (redeemError) {
           // 残高不足・単位違反などは理由が分からないと直せないのでそのまま出す。
           console.error('ポイント利用エラー:', redeemError);
+          if (couponForTx) crmRedeemCoupon({ code: couponForTx.couponCode, txId: transactionRef.id, refund: true }).catch(() => {});
           alert(`ポイントを利用できませんでした。\n${redeemError?.message || ''}`);
           return; // 会計は確定しない(伝票は未commitなので売上は立たない)
         }
       }
 
-      await batch.commit();
+      try {
+        await batch.commit();
+      } catch (commitError) {
+        if (couponForTx) crmRedeemCoupon({ code: couponForTx.couponCode, txId: transactionRef.id, refund: true }).catch(() => {});
+        throw commitError;
+      }
 
       if (isSessionComplete) {
         void runPostPaymentCleanup();
@@ -3002,7 +3098,9 @@ export const PosRegister = ({ sessionId, onBack, onComplete, onPaymentResult, on
         crmMemberMsg={crmMemberMsg}
         crmCodeInput={crmCodeInput}
         setCrmCodeInput={setCrmCodeInput}
-        onLookupCrmMember={lookupCrmMemberByCode}
+        onLookupCrmMember={lookupMemberOrCoupon}
+        couponNotice={couponNotice}
+        onClearCouponNotice={() => setCouponNotice(null)}
         onRecheckCrmMember={recheckCrmMember}
         onClearCrmMember={clearCrmMemberByStaff}
         crmSessionCandidates={crmSessionCandidates}

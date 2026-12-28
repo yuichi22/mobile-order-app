@@ -1423,8 +1423,20 @@ export const PosTransactionHistory = ({
         crmPointsRefund = Math.max(0, Math.min(remainingPoints, shouldHaveRefunded - alreadyRefunded));
       }
 
+      // クーポン(LINE 配信): 会計を全部取り消したら使える状態に戻す(一部取消では戻さない)。
+      // 締め後の反対仕訳は元伝票の明細が減らないので、これまでの取消ぶんも足して全部かを見る。
+      const reversedGrossSoFar = items.reduce((sum, item, index) => {
+        const qty = num(item.quantity) || 1;
+        const already = reversedQtyOf(index);
+        return already > 0 ? sum + Math.round((num(item.totalPrice) * already) / qty) : sum;
+      }, 0);
+      const couponRestore = Boolean(transaction.crmCoupon?.code) && (
+        updatedItems.length === 0 || (locked && grossTotal > 0 && reversedGrossSoFar + grossCancelled >= grossTotal - 1)
+      );
+
       perTransaction.push({
         transaction,
+        couponRestore,
         locked,
         updatedItems,
         cancelledEntries,
@@ -1650,6 +1662,20 @@ export const PosTransactionHistory = ({
             : {})
         });
       });
+
+      // クーポンを使える状態に戻す(会計を全部取り消したとき)。失敗したら取消ごと中断する。
+      for (const { transaction, couponRestore } of perTransaction) {
+        if (!couponRestore) continue;
+        try {
+          await httpsCallable(functionsApi, 'crmRedeemCoupon')({
+            storeId, code: transaction.crmCoupon.code, txId: transaction.id, refund: true
+          });
+        } catch (couponError) {
+          console.error('クーポン戻しエラー:', couponError);
+          window.alert(`クーポンを戻せませんでした。取消を中止します。\n${couponError?.message || ''}`);
+          return;
+        }
+      }
 
       // ポイントの返却。⚠必ず batch.commit() の直前(会計時の利用と同じ思想)。
       // 失敗したら取消ごと中断する。伝票だけ取消してポイントが戻らない状態を作らない。

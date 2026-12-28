@@ -141,6 +141,30 @@ export const useCrmMember = (storeId) => {
     return { ok: true, ...(res.data || {}) };
   }, [storeId]);
 
+  /**
+   * クーポン(CP+12桁)を Core に照会する。使えないときも {ok:false, message} を返す(throw しない)。
+   * 割引額は呼び出し側がカートから決める(src/shared/utils/crmCoupon.js)。
+   */
+  const lookupCoupon = useCallback(async (rawCode) => {
+    const code = String(rawCode || '').trim().toUpperCase();
+    try {
+      const res = await httpsCallable(functionsApi, 'crmLookupCoupon')({ storeId, code });
+      return res.data || { ok: false, message: 'クーポンを照会できませんでした。' };
+    } catch (e) {
+      return { ok: false, message: e?.message || 'クーポンを照会できませんでした。' };
+    }
+  }, [storeId]);
+
+  /**
+   * クーポンを使用済みにする(refund=true で戻す)。⚠ポイント利用と同じく batch.commit() の直前に呼ぶ。
+   * 失敗したら throw する(会計を止める)。冪等キーは会計ID。
+   */
+  const redeemCoupon = useCallback(async ({ code, txId, discountYen = 0, refund = false }) => {
+    if (!code || !txId) return { ok: false, skipped: true };
+    const res = await httpsCallable(functionsApi, 'crmRedeemCoupon')({ storeId, code, txId, discountYen, refund });
+    return { ok: true, ...(res.data || {}) };
+  }, [storeId]);
+
   /** 再照会: 友だち追加の直後に Core へ確認し直す(登録完了→保留ポイント解放)。 */
   const recheckMember = useCallback(async () => {
     if (!member) return null;
@@ -176,7 +200,9 @@ export const useCrmMember = (storeId) => {
     lookupByCode,
     lookupByPersonId,
     recheckMember,
-    clearMember
+    clearMember,
+    lookupCoupon,
+    redeemCoupon
   };
 };
 
