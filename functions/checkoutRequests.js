@@ -285,6 +285,63 @@ export const listPosSalesAreas = onRequest(
   }
 );
 
+// ── Core(ポータルのクーポン作成・2026-12-29)から、対象に選ぶ商品・メニュー・ブランドを探す ──
+// q が空ならブランドとメニューの全部(商品は出さない＝数万件あるため)。q があれば名前の前方一致・バーコード/品番の完全一致。
+export const listPosCouponTargets = onRequest(
+  { region: REGION, cors: false, invoker: "public" },
+  async (req, res) => {
+    if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method Not Allowed" });
+    const secret = str(process.env.CORE_SALES_SECRET);
+    const authz = req.get("authorization") || "";
+    const bearer = authz.startsWith("Bearer ") ? authz.slice("Bearer ".length) : "";
+    if (!secret || !safeEqual(bearer, secret)) return res.status(401).json({ ok: false, error: "unauthorized" });
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const tenantId = str(body.tenantId);
+    const spaceId = str(body.spaceId);
+    const q = str(body.q).slice(0, 60);
+    if (!tenantId || !spaceId) return res.status(400).json({ ok: false, error: "invalid_request" });
+    try {
+      const linkSnap = await db.collection("coreLinks").doc(`${tenantId}__${spaceId}`).get();
+      const storeId = str(linkSnap.data()?.storeId);
+      if (!linkSnap.exists || !storeId) return res.status(404).json({ ok: false, error: "space_not_linked" });
+      const storeRef = db.collection("stores").doc(storeId);
+      const ql = q.toLowerCase();
+      const [brandSnap, menuSnap] = await Promise.all([
+        storeRef.collection("brands").select("name", "isArchived").get(),
+        storeRef.collection("menuItems").select("name", "price", "isArchived", "isActive", "isHidden").get(),
+      ]);
+      const brands = brandSnap.docs
+        .map((d) => ({ name: str(d.data()?.name), archived: d.data()?.isArchived === true }))
+        .filter((b) => b.name && !b.archived && (!ql || b.name.toLowerCase().includes(ql)))
+        .map((b) => b.name);
+      const menu = menuSnap.docs
+        .map((d) => ({ id: d.id, name: str(d.data()?.name), price: Number(d.data()?.price || 0) || 0, archived: d.data()?.isArchived === true }))
+        .filter((m) => m.name && !m.archived && (!ql || m.name.toLowerCase().includes(ql)))
+        .slice(0, 60);
+      let products = [];
+      if (q) {
+        const col = storeRef.collection("products");
+        const isSellable = (p) => p && p.isArchived !== true && p.isActive !== false;
+        const hits = new Map();
+        const add = (snap) => snap.docs.forEach((d) => { if (!hits.has(d.id) && isSellable(d.data())) hits.set(d.id, d.data()); });
+        await Promise.all([
+          ...["barcode", "sku", "productCode"].map((f) => col.where(f, "==", q).limit(5).get().then(add)),
+          col.where("name", ">=", q).where("name", "<=", `${q}\uf8ff`).limit(30).get().then(add),
+        ]);
+        products = [...hits.entries()].slice(0, 40).map(([id, p]) => ({
+          id, name: str(p.name), brandName: str(p.brandName) || null,
+          code: str(p.barcode) || str(p.sku) || str(p.productCode) || null,
+          price: Number(p.priceTaxIncluded ?? p.price ?? 0) || 0,
+        }));
+      }
+      return res.json({ ok: true, brands, menu, products });
+    } catch (e) {
+      console.error("[listPosCouponTargets] error:", e);
+      return res.status(500).json({ ok: false, error: "internal" });
+    }
+  }
+);
+
 // ── Core(メガネカルテ)からの商品バーコード照会 ─────────────────────────
 // カルテ入力でフレーム等をスキャン→POS商品マスタからブランド・品番・価格を自動入力するためのS2S。
 // 認証・拠点逆引きは receiveCheckoutRequest と同じ(Bearer CORE_SALES_SECRET / coreLinks)。

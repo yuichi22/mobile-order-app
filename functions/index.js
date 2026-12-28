@@ -10230,7 +10230,7 @@ export { issueCoreLoginTicket, redeemCoreLoginTicket } from "./coreLogin.js";
 export { issueAnalyticsTicket, getEmbedAnalytics } from "./embedAnalytics.js";
 
 // --- 会計依頼伝票 (groom「作業完了・お会計」→POSレジへの伝票受け口) ---
-export { receiveCheckoutRequest, lookupPosProduct, listPosSalesAreas, completeCrmBind } from "./checkoutRequests.js";
+export { receiveCheckoutRequest, lookupPosProduct, listPosSalesAreas, listPosCouponTargets, completeCrmBind } from "./checkoutRequests.js";
 export { crmCreateBindToken, crmApplyRememberedMember, crmClearSessionMember, crmPublicPointInfo } from "./crmMember.js";
 
 // 拠点で使用中のレジ台数を Core(課金)へ通知する
@@ -10241,6 +10241,8 @@ export { onTransactionCreatedSyncCrmPoints, onTransactionUpdatedSyncCrmCancel } 
 
 // レジからの会員照会・ポイント利用（共有シークレットはサーバ側だけが持つ）
 export { crmLookupMember, crmRedeemPoints } from "./crmMember.js";
+// クーポン(2026-12-29): LINE 配信のクーポンをレジで読む・使用済みにする
+export { crmLookupCoupon, crmRedeemCoupon } from "./crmMember.js";
 // ポイントカードのご案内(2026-10-05): 固定電話で登録されている既存会員をレジで探し、
 // 携帯番号を主番号に入れ、手書きスタンプの途中分をポイントにする。
 export { crmSearchMembers, crmSetMemberPhone, crmGrantLegacyStamp, crmMemberLtv } from "./crmMember.js";

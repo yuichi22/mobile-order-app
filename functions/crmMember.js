@@ -184,6 +184,56 @@ export const crmRedeemPoints = onCall({ region: REGION }, async (request) => {
 });
 
 // ──────────────────────────────────────────────────────────────────────────────
+// クーポン(2026-12-29): LINE 配信で届いたクーポンのバーコード(CP+12桁)をレジで読む。
+// 照会で中身(割引・対象)を返し、どの明細が対象かはレジ(src/shared/utils/crmCoupon.js)が決める。
+// 使用済みは会計の batch.commit() の直前(ポイント利用と同じスロット)。会計を全部取り消したら refund で戻す。
+const COUPON_CODE_RE = /^CP\d{12}$/;
+const COUPON_REASON_JA = {
+  not_found: "このクーポンは見つかりません。",
+  stopped: "このクーポンは配布を終了しました。",
+  not_started: "このクーポンはまだ使えません（開始前）。",
+  expired: "このクーポンは期限切れです。",
+  used: "このクーポンは使用済みです。",
+  space: "このクーポンはこの店舗では使えません。",
+};
+
+export const crmLookupCoupon = onCall({ region: REGION }, async (request) => {
+  const storeId = str(request.data?.storeId);
+  const code = str(request.data?.code).toUpperCase();
+  if (!storeId) throw new HttpsError("invalid-argument", "storeId required.");
+  await assertStoreStaff(request, storeId);
+  const link = await resolveCoreLink(storeId);
+  if (!COUPON_CODE_RE.test(code)) throw new HttpsError("invalid-argument", "クーポンのバーコードではありません。");
+  const data = await callCore("lookupCrmCoupon", { coreTenantId: link.coreTenantId, coreSpaceId: link.coreSpaceId, code });
+  if (data.ok !== true) {
+    const reason = str(data.reason) || "not_found";
+    return { ok: false, reason, message: COUPON_REASON_JA[reason] || "このクーポンは使えません。", coupon: data.coupon || null };
+  }
+  return { ok: true, code, personId: data.personId || null, coupon: data.coupon };
+});
+
+export const crmRedeemCoupon = onCall({ region: REGION }, async (request) => {
+  const d = request.data || {};
+  const storeId = str(d.storeId);
+  const code = str(d.code).toUpperCase();
+  const txId = str(d.txId);
+  if (!storeId) throw new HttpsError("invalid-argument", "storeId required.");
+  if (!COUPON_CODE_RE.test(code)) throw new HttpsError("invalid-argument", "code required.");
+  if (!txId) throw new HttpsError("invalid-argument", "txId required.");
+  await assertStoreStaff(request, storeId);
+  const link = await resolveCoreLink(storeId);
+  const data = await callCore("redeemCrmCoupon", {
+    coreTenantId: link.coreTenantId, coreSpaceId: link.coreSpaceId,
+    code, txId, storeId, discountYen: Math.max(0, Math.floor(Number(d.discountYen) || 0)), refund: d.refund === true,
+  }, `coupon-${d.refund === true ? "undo-" : ""}${txId}`);
+  if (data.ok !== true) {
+    const reason = str(data.reason) || "not_found";
+    throw new HttpsError("failed-precondition", COUPON_REASON_JA[reason] || "このクーポンは使えません。");
+  }
+  return { ok: true, ...data };
+});
+
+// ──────────────────────────────────────────────────────────────────────────────
 // ポイントカードのご案内（2026-10-05）の3本。
 // 既存会員の多くは固定電話で登録されている（prod 17,781人中 3,320人=18.7%）。
 // 名寄せキーは電話番号の数字列の完全一致なので、その人がポイントカードに携帯で登録すると

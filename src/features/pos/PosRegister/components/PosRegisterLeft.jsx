@@ -79,7 +79,10 @@ export const PosRegisterLeft = ({
   onOpenMemberSearch,
   onOpenMemberDetail,
   onOpenAddItems,
-  isAddItemsOpen = false
+  isAddItemsOpen = false,
+  // クーポン(LINE 配信)を読んだ結果の一言 {text, type:'success'|'error'}
+  couponNotice = null,
+  onClearCouponNotice
 }) => {
   const groupedOrders = groupOrdersByCustomer(orders || []);
   const isCustomMode = checkoutSelectionMode === 'custom';
@@ -125,6 +128,15 @@ export const PosRegisterLeft = ({
       {/* 会員バー: 会員を読み込んだら常時表示する。
           ⚠会計せず放置すると次のお客様に紐づく事故になるため、目立たせ・解除しやすくする。
           未読込のときは会員番号の入力欄(スキャナは MB+番号 を自動で拾う)。 */}
+      {couponNotice?.text && (
+        <button
+          type="button"
+          onClick={() => onClearCouponNotice?.()}
+          className={`shrink-0 px-4 py-2 text-left text-xs font-black ${couponNotice.type === 'success' ? 'bg-gray-900 text-white' : 'bg-red-50 text-red-700'}`}
+        >
+          {couponNotice.text}
+        </button>
+      )}
       {canUseCrm && (
         crmMember ? (
           <>
