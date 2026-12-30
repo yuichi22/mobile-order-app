@@ -109,7 +109,8 @@ const floorMode = (v, mode) => (mode === 'ceil' ? Math.ceil(v) : mode === 'round
         const lunch = hasCost(it) ? Number(it.costPrice) : menuCostFor(it);
         // 430円はランチだけの原価の明細にだけ足す（メニューを ランチ＋430 に直した後の注文は、もう足してある）
         const already = hasCost(it) && NEW_LUNCH_SET_COSTS.includes(Number(it.costPrice));
-        if (lunch === null) { reason = null; } else if (MODE === 'A' && already) { unitCost = null; } else if (MODE === 'A') { unitCost = lunch + SET_EXTRA_COST; reason = 'lunch_set_plus_430'; } else if (!hasCost(it)) { unitCost = lunch; reason = 'lunch_set_fill'; }
+        const masterHas430 = !hasCost(it) && lunch !== null && NEW_LUNCH_SET_COSTS.includes(Number(lunch)); // メニューを直した後は今の原価に430が入っている
+        if (lunch === null) { reason = null; } else if (MODE === 'A' && already) { unitCost = null; } else if (MODE === 'A' && masterHas430) { unitCost = lunch; reason = 'lunch_set_plus_430'; } else if (MODE === 'A') { unitCost = lunch + SET_EXTRA_COST; reason = 'lunch_set_plus_430'; } else if (!hasCost(it)) { unitCost = lunch; reason = 'lunch_set_fill'; }
       } else if (TEA_SET_IDS.includes(id)) {
         unitCost = MODE === 'A' ? (id === TEA_SET_IDS[0] ? 270 : 480) : 0; reason = 'tea_set';
       } else if (isComponent) {
