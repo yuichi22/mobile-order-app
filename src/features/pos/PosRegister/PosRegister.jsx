@@ -28,6 +28,7 @@ import { RegisterAddItemsPanel } from './components/RegisterAddItemsPanel';
 import { buildRegisterAddOrders, getRegisterTaxClass } from '../utils/registerAddOrder';
 import { PosModals } from './components/PosModals';
 import { computePaymentSplit, getSplitMethodLabel } from '../utils/paymentSplit';
+import { pickUnitCost, rebuildOrderLineAmounts } from '../../../shared/utils/orderLineAmounts';
 import { useTerminalCardPayment } from '../terminal/useTerminalCardPayment';
 import {
   isCouponScanCode, computeCouponDiscount, couponReasonMessage, buildCouponDiscountItem,
@@ -872,7 +873,9 @@ export const PosRegister = ({ sessionId, onBack, onComplete, onPaymentResult, on
           // 「＋ 追加」のテイクアウト・物販は税率を固定（店内価格からの換算はしない）。
           fixedTaxClass: getRegisterTaxClass(item),
           categoryId,
-          categoryName
+          categoryName,
+          // まとめた行の原価を単価×数量で作り直すための原価単価（rebuildOrderLineAmounts）
+          unitCost: pickUnitCost(item)
         };
 
         if (existing) {
@@ -936,8 +939,15 @@ export const PosRegister = ({ sessionId, onBack, onComplete, onPaymentResult, on
       });
     });
 
-    return items;
-  }, [orders, paidItemKeys, currentPayTargetItemKeys, menuItemSnapshotMap, orderRetailCart]);
+    // 同じ商品の注文行をまとめた行は、売上・原価・粗利の金額を数量に合わせて作り直す
+    // （まとめる前は最初の行の金額のままで、日計・分析の粗利がずれていた。2026-12-30）。
+    const roundingMode = normalizeTaxRounding(settings?.taxRounding);
+    return items.map((line) => (
+      line.isOrderRetailExtra
+        ? line
+        : rebuildOrderLineAmounts(line, { details: line.details, roundingMode })
+    ));
+  }, [orders, paidItemKeys, currentPayTargetItemKeys, menuItemSnapshotMap, orderRetailCart, settings?.taxRounding]);
 
   const ordersByCustomer = useMemo(
     () => groupOrdersByCustomer(orders),
@@ -1365,23 +1375,25 @@ export const PosRegister = ({ sessionId, onBack, onComplete, onPaymentResult, on
     const nextItems = entry.order.items.flatMap((item, index) => {
       if (index !== entry.index) return [item];
 
-      const selectedItem = {
+      // 分けた行の売上・原価・粗利の金額も数量に合わせる（元の数量の金額を写していた。2026-12-30）
+      const roundingMode = normalizeTaxRounding(settings?.taxRounding);
+      const selectedItem = rebuildOrderLineAmounts({
         ...item,
         quantity: selectedQuantity,
         splitFromItemKey: entry.key,
         splitReason: 'pos_quantity_select',
         splitAtClient,
         splitAtMs
-      };
+      }, { roundingMode });
 
-      const remainingItem = {
+      const remainingItem = rebuildOrderLineAmounts({
         ...item,
         quantity: remainingQuantity,
         splitFromItemKey: entry.key,
         splitReason: 'pos_quantity_remaining',
         splitAtClient,
         splitAtMs
-      };
+      }, { roundingMode });
 
       return [selectedItem, remainingItem];
     });
