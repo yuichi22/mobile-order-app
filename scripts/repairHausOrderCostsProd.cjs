@@ -27,6 +27,8 @@ if (APPLY && !BACKUP) { console.error('--apply には --backup=<控えのパス>
 
 const SET_EXTRA_COST = 430; // ハーフパフェ＋ドリンク（石原さん 2026-12-30）
 const LUNCH_SET_IDS = ['IcexM8M9VmYTPgPvQ4pJ', 'KKPZvZqvq2DpHnkVFsxx', '3xymj6G7YfPHlhkN0Sr8', 'MBiwXGKeYmIKKRUZdc8V', 'b8BAJzC7NIJVwMv2OXoY'];
+// 12-30 時点のランチ原価（330・265・350・442・310）＋430。これと同じ原価の明細は足し済み
+const NEW_LUNCH_SET_COSTS = [760, 695, 780, 872, 740];
 const TEA_SET_IDS = ['LQEweyYl9gvZaf5ehHUZ', 'DylPBtfcBidied95wRwy']; // ティー& タルトセット・ティー& パフェセット
 const SET_FLOW_IDS = ['flow_mrvr8g7c_yc4nj6', 'flow_mwouzne9_6fenps', 'flow_mxsklmh7_e8ynwo']; // ランチパフェセット・ティーカフェセット・ティーパフェセット
 const KUSMI_NAMES = ['アナスタシア', 'エクスピュア アディクト', 'プリンス ウラディミル', 'フィールゼン', 'ルイボスバニラ'];
@@ -89,6 +91,7 @@ const floorMode = (v, mode) => (mode === 'ceil' ? Math.ceil(v) : mode === 'round
     if (t.isPaid === false) continue;
     if (!(t.salesChannel === 'order_register' || t.registerMode === 'order')) continue;
     stats.tx += 1;
+    if (t.costRepairMode) { stats.skippedRepaired = (stats.skippedRepaired || 0) + 1; continue; } // 二度かけない
     const items = Array.isArray(t.items) ? t.items : [];
     const txHasSet = items.some((i) => LUNCH_SET_IDS.includes(String(i.id)) || TEA_SET_IDS.includes(String(i.id)) || /ハーフパフェセット|ランチパフェセット|ティー&|ティーカフェセット|ティーパフェセット/.test(normName(i.name)));
     let changed = false; let txDelta = 0;
@@ -104,7 +107,9 @@ const floorMode = (v, mode) => (mode === 'ceil' ? Math.ceil(v) : mode === 'round
       let reason = 'amount_fix';
       if (LUNCH_SET_IDS.includes(id)) {
         const lunch = hasCost(it) ? Number(it.costPrice) : menuCostFor(it);
-        if (lunch === null) { reason = null; } else if (MODE === 'A') { unitCost = lunch + SET_EXTRA_COST; reason = 'lunch_set_plus_430'; } else if (!hasCost(it)) { unitCost = lunch; reason = 'lunch_set_fill'; }
+        // 430円はランチだけの原価の明細にだけ足す（メニューを ランチ＋430 に直した後の注文は、もう足してある）
+        const already = hasCost(it) && NEW_LUNCH_SET_COSTS.includes(Number(it.costPrice));
+        if (lunch === null) { reason = null; } else if (MODE === 'A' && already) { unitCost = null; } else if (MODE === 'A') { unitCost = lunch + SET_EXTRA_COST; reason = 'lunch_set_plus_430'; } else if (!hasCost(it)) { unitCost = lunch; reason = 'lunch_set_fill'; }
       } else if (TEA_SET_IDS.includes(id)) {
         unitCost = MODE === 'A' ? (id === TEA_SET_IDS[0] ? 270 : 480) : 0; reason = 'tea_set';
       } else if (isComponent) {
