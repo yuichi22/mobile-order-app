@@ -6822,6 +6822,31 @@ export const scheduledShopifyEcOrdersSync = onSchedule(
 );
 
 
+// クロスセルのフローに「原価はきっかけの商品にまとめる」(costInTrigger) が付いていれば、
+// そのフローで入った0円の明細（セットの中身）は原価0で記録する。セット商品の原価に中身の分を
+// 入れている店で、中身の明細の原価が二重に粗利から引かれないようにする（HAUS 2026-12-30）。
+const loadCostInTriggerFlowIds = async (storeRef) => {
+  try {
+    const snapshot = await storeRef.collection('settings').doc('crossSell').get();
+    const flows = Array.isArray(snapshot.data()?.flows) ? snapshot.data().flows : [];
+    return new Set(flows.filter((flow) => flow?.costInTrigger === true && flow?.id).map((flow) => String(flow.id)));
+  } catch (error) {
+    console.warn('[loadCostInTriggerFlowIds] failed', error?.message || error);
+    return new Set();
+  }
+};
+
+const isCostInTriggerLine = (item = {}, unitPrice = 0, flowIds = new Set()) => (
+  flowIds.size > 0
+  && item?.appliedPriceMode === 'crossSell'
+  && Number(unitPrice) === 0
+  && flowIds.has(String(item?.crossSellSourceFlowId || item?.sourceFlowId || '').trim())
+);
+
+const menuDataForCost = (menuData = {}, item = {}, unitPrice = 0, flowIds = new Set()) => (
+  isCostInTriggerLine(item, unitPrice, flowIds) ? { ...menuData, costPrice: 0 } : menuData
+);
+
 // カート明細の単価。セット価格・「代金をいただかない（セット・コースに含む）」の明細は
 // 0円が正しい値なので、0 を「未設定」とみなして通常価格へ戻さない。
 // （以前は unitPrice || menuData.price で 0円のセット明細が通常価格で計上されていた）
@@ -6869,6 +6894,7 @@ export const createPrepayOrder = onRequest({ region: REGION, cors: true }, async
     const menuSnapshots = await Promise.all(
       cart.map((item) => storeRef.collection('menuItems').doc(String(item.id || '')).get())
     );
+    const costInTriggerFlowIds = await loadCostInTriggerFlowIds(storeRef);
 
     const orderRef = storeRef.collection('orders').doc();
 
@@ -6897,8 +6923,9 @@ export const createPrepayOrder = onRequest({ region: REGION, cors: true }, async
           : [],
         serviceTiming: String(item.serviceTiming || ''),
         serviceTimingLabel: String(item.serviceTimingLabel || ''),
+        crossSellSourceFlowId: String(item.crossSellSourceFlowId || item.sourceFlowId || ''),
         ...resolveCostSnapshot({
-          menuData,
+          menuData: menuDataForCost(menuData, item, unitPrice, costInTriggerFlowIds),
           storeData,
           quantity,
           salesTaxIncludedAmount: taxIncludedAmount
@@ -7396,6 +7423,8 @@ export const createPostpayOrder = onRequest(
             ? Math.min(20, requestedPartySize)
             : null;
 
+      const costInTriggerFlowIds = await loadCostInTriggerFlowIds(db.collection('stores').doc(storeId));
+
       const result = await db.runTransaction(async (transaction) => {
         const stockTodayKey = getTokyoDateKey();
         const menuRefs = normalizedCart.map((item) => ({
@@ -7516,7 +7545,7 @@ export const createPostpayOrder = onRequest(
             allergens: cartItem.allergens || [],
             limitedQuantity: menuData.limitedQuantity ?? null,
             ...resolveCostSnapshot({
-              menuData,
+              menuData: menuDataForCost(menuData, cartItem, unitPrice, costInTriggerFlowIds),
               storeData,
               quantity,
               salesTaxIncludedAmount: taxIncludedAmount

@@ -120,6 +120,7 @@ const normalizeFlowForForm = (flow) => {
     triggerCategoryId: flow?.triggerCategoryId || '',
     triggerGroupId: flow?.triggerGroupId || '',
     serviceTimingEnabled: flow?.serviceTimingEnabled === true,
+    costInTrigger: flow?.costInTrigger === true,
     steps: normalizeArray(flow?.steps).length > 0
       ? normalizeArray(flow.steps).map((step) => ({
           id: step?.id || createId('step'),
@@ -175,6 +176,8 @@ const prepareFlowForSave = (flow) => {
       ? { triggerGroupId: flow.triggerGroupId || '' }
       : { triggerCategoryId: flow.triggerCategoryId || '' }),
     serviceTimingEnabled: flow.serviceTimingEnabled === true,
+    // 原価はきっかけの商品にまとめる: このフローで入った0円の商品（セットの中身）は原価0で記録する
+    costInTrigger: flow.costInTrigger === true,
     steps: cleanSteps
   };
 };
@@ -1228,6 +1231,29 @@ const FlowEditor = ({
                   updateFlowById(selectedFlow.id, (current) => ({
                     ...current,
                     enabled: event.target.checked
+                  }));
+                }}
+                className="h-5 w-5 accent-gray-900"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-3 rounded-2xl border border-gray-100 bg-white px-4 py-3">
+              <div>
+                <p className="text-sm font-black text-gray-800">
+                  原価はきっかけの商品にまとめる
+                </p>
+                <p className="mt-1 text-xs font-bold leading-relaxed text-gray-500">
+                  セット商品の原価に中身の分も入れているときに使います。このフローで入った0円の商品は原価0で記録します。
+                </p>
+              </div>
+
+              <input
+                type="checkbox"
+                checked={selectedFlow.costInTrigger === true}
+                onChange={(event) => {
+                  updateFlowById(selectedFlow.id, (current) => ({
+                    ...current,
+                    costInTrigger: event.target.checked
                   }));
                 }}
                 className="h-5 w-5 accent-gray-900"
