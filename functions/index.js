@@ -10257,6 +10257,8 @@ export { provisionStoreForSpace, onProvisionInviteUsed } from "./provisioning.js
 export { issueCoreLoginTicket, redeemCoreLoginTicket } from "./coreLogin.js";
 // ポータルの「分析」に POS の分析を閲覧専用で埋め込む（2026-12-16）
 export { issueAnalyticsTicket, getEmbedAnalytics } from "./embedAnalytics.js";
+// ポータルの分析: 売り場ごとの月の売上・入庫と月末の在高（2026-12-31）
+export { recordMonthEndInventory, getAreaMonthly } from "./areaMonthly.js";
 
 // --- 会計依頼伝票 (groom「作業完了・お会計」→POSレジへの伝票受け口) ---
 export { receiveCheckoutRequest, lookupPosProduct, listPosSalesAreas, listPosCouponTargets, completeCrmBind } from "./checkoutRequests.js";
