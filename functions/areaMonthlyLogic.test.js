@@ -69,8 +69,8 @@ test("売上: 会計の値引きを割り振り、原価の控えのある明細
   assert.equal(f.areas.a1.cogs, 0);
   assert.equal(f.areas.a2.sales, 900 + 500);
   assert.equal(f.areas.a2.noCostSales, 1400);
-  assert.equal(f.areas.__menu__.name, "メニュー・飲食");
-  assert.equal(f.areas.__menu__.cogs, 200);
+  assert.equal(f.areas._menu.name, "メニュー・飲食");
+  assert.equal(f.areas._menu.cogs, 200);
 });
 
 test("ネット: 商品に結べた明細は商品の売り場、結べない明細はネット（売り場不明）。返金を差し引く", () => {
@@ -82,8 +82,8 @@ test("ネット: 商品に結べた明細は商品の売り場、結べない明
   const f = finalizeFlow(summarizeSales({ ecOrders, maps, productById, ecProductOf: (l) => (l.sku === "X" ? "p1" : "") }), maps);
   assert.equal(f.areas.a1.salesInTax, 733);
   assert.equal(f.areas.a1.cogs, 300);
-  assert.equal(f.areas.__ec__.salesInTax, 1467);
-  assert.equal(f.areas.__ec__.noCostSales, 1333);
+  assert.equal(f.areas._ec.salesInTax, 1467);
+  assert.equal(f.areas._ec.noCostSales, 1333);
 });
 
 test("入庫を売り場ごとに・棚の粗利", () => {
